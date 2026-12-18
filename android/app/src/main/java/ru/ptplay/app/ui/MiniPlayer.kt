@@ -13,6 +13,8 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -23,15 +25,19 @@ import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.input.pointer.changedToUp
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -53,13 +59,10 @@ fun MiniPlayer(state: PlayerUiState, vm: PlayerViewModel) {
             .navigationBarsPadding(),
     ) {
         if (hasTrack && now.durationMs > 0) {
-            LinearProgressIndicator(
-                progress = { (now.positionMs.toFloat() / now.durationMs).coerceIn(0f, 1f) },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(2.dp),
-                color = Gold,
-                trackColor = Mute.copy(alpha = 0.2f),
+            SeekBar(
+                positionMs = now.positionMs,
+                durationMs = now.durationMs,
+                onSeek = vm::seek,
             )
         }
         Row(
@@ -148,5 +151,51 @@ fun MiniPlayer(state: PlayerUiState, vm: PlayerViewModel) {
         }
         PlayModeRow(state, vm)
         Spacer(Modifier.height(2.dp))
+    }
+}
+
+@Composable
+private fun SeekBar(positionMs: Long, durationMs: Long, onSeek: (Float) -> Unit) {
+    var dragFraction by remember { mutableStateOf<Float?>(null) }
+    val fraction = dragFraction ?: (positionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
+    Box(
+        Modifier
+            .fillMaxWidth()
+            .height(24.dp)
+            .pointerInput(durationMs) {
+                awaitEachGesture {
+                    val down = awaitFirstDown()
+                    fun fractionAt(x: Float): Float = (x / size.width.toFloat()).coerceIn(0f, 1f)
+                    var current = fractionAt(down.position.x)
+                    dragFraction = current
+                    down.consume()
+                    while (true) {
+                        val event = awaitPointerEvent()
+                        val change = event.changes.firstOrNull() ?: break
+                        current = fractionAt(change.position.x)
+                        dragFraction = current
+                        change.consume()
+                        if (change.changedToUp() || !change.pressed) {
+                            onSeek(current)
+                            dragFraction = null
+                            break
+                        }
+                    }
+                }
+            },
+        contentAlignment = Alignment.CenterStart,
+    ) {
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .height(6.dp)
+                .background(Mute.copy(alpha = 0.28f)),
+        )
+        Box(
+            Modifier
+                .fillMaxWidth(fraction)
+                .height(6.dp)
+                .background(Gold),
+        )
     }
 }
