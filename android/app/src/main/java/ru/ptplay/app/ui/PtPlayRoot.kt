@@ -112,6 +112,9 @@ fun PtPlayRoot(vm: PlayerViewModel = viewModel()) {
             }
             MiniPlayer(state, vm)
         }
+        if (state.nowOpen) {
+            NowPlayingScreen(state, vm)
+        }
         if (state.eqOpen) {
             EqualizerPanel(state, vm)
         }

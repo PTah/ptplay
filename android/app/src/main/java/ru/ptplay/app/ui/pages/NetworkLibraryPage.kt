@@ -46,7 +46,8 @@ fun NetworkLibraryPage(state: PlayerUiState, vm: PlayerViewModel) {
             onBack = vm::smbUp,
         ) {
             items(state.smbEntries, key = { it.name }) { entry ->
-                RemoteRow(entry.name, entry.directory, entry.size, entry.directory || isAudioName(entry.name)) {
+                val playing = !entry.directory && state.now.mediaId == state.smbPath.trimEnd('/') + "/" + entry.name
+                RemoteRow(entry.name, entry.directory, entry.size, entry.directory || isAudioName(entry.name), playing) {
                     vm.enterSmb(entry)
                 }
             }
@@ -61,7 +62,7 @@ fun NetworkLibraryPage(state: PlayerUiState, vm: PlayerViewModel) {
             onBack = vm::webdavUp,
         ) {
             items(state.webdavEntries, key = { it.url }) { entry ->
-                RemoteRow(entry.name, entry.directory, entry.size, entry.directory || isWebDavAudio(entry)) {
+                RemoteRow(entry.name, entry.directory, entry.size, entry.directory || isWebDavAudio(entry), state.now.mediaId == entry.url) {
                     vm.enterWebDav(entry)
                 }
             }
@@ -111,7 +112,7 @@ private fun RemoteBrowser(
 }
 
 @Composable
-private fun RemoteRow(name: String, directory: Boolean, size: Long, playable: Boolean, onClick: () -> Unit) {
+private fun RemoteRow(name: String, directory: Boolean, size: Long, playable: Boolean, playing: Boolean = false, onClick: () -> Unit) {
     Row(
         Modifier
             .fillMaxWidth()
@@ -121,9 +122,9 @@ private fun RemoteRow(name: String, directory: Boolean, size: Long, playable: Bo
             .padding(14.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text(if (directory) "▸" else "♪", color = Gold, modifier = Modifier.padding(end = 12.dp))
+        Text(if (playing) "▶" else if (directory) "▸" else "♪", color = Gold, modifier = Modifier.padding(end = 12.dp))
         Column(Modifier.weight(1f)) {
-            Text(name, color = if (playable) Color.White else Mute, maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.SemiBold)
+            Text(name, color = if (playing) Gold else if (playable) Color.White else Mute, maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.SemiBold)
             Text(if (directory) "папка" else formatSize(size), color = Mute, fontSize = 12.sp)
         }
     }

@@ -60,7 +60,7 @@ fun LocalLibraryPage(state: PlayerUiState, vm: PlayerViewModel) {
                 Text("${state.tracks.size} треков", color = Mute, fontSize = 13.sp, modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp))
             }
             items(state.tracks, key = { it.id }) { track ->
-                TrackRow(track) { vm.playLocal(track) }
+                TrackRow(track, playing = state.now.mediaId == "local:${track.id}") { vm.playLocal(track) }
             }
             item { Spacer(Modifier.height(12.dp)) }
         }
@@ -68,7 +68,7 @@ fun LocalLibraryPage(state: PlayerUiState, vm: PlayerViewModel) {
 }
 
 @Composable
-private fun TrackRow(track: Track, onClick: () -> Unit) {
+private fun TrackRow(track: Track, playing: Boolean, onClick: () -> Unit) {
     Row(
         Modifier
             .fillMaxWidth()
@@ -85,10 +85,14 @@ private fun TrackRow(track: Track, onClick: () -> Unit) {
                 .background(Gold.copy(alpha = 0.16f)),
             contentAlignment = Alignment.Center,
         ) {
-            Text(track.title.take(1).uppercase(), color = Gold, fontWeight = FontWeight.Bold, fontSize = 18.sp)
+            if (playing) {
+                Text("▶", color = Gold, fontWeight = FontWeight.Bold, fontSize = 18.sp)
+            } else {
+                Text(track.title.take(1).uppercase(), color = Gold, fontWeight = FontWeight.Bold, fontSize = 18.sp)
+            }
         }
         Column(Modifier.padding(start = 12.dp).weight(1f)) {
-            Text(track.title, color = androidx.compose.ui.graphics.Color.White, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(track.title, color = if (playing) Gold else androidx.compose.ui.graphics.Color.White, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Text(track.artist, color = Mute, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
         Text(formatDuration(track.durationMs), color = Mute, fontSize = 12.sp)

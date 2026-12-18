@@ -66,6 +66,11 @@ enum class HomeMode(val title: String, val subtitle: String) {
 data class NowPlaying(
     val title: String = "",
     val artist: String = "",
+    val album: String = "",
+    val year: String = "",
+    val location: String = "",
+    val artwork: ByteArray? = null,
+    val mediaId: String = "",
     val playing: Boolean = false,
     val positionMs: Long = 0,
     val durationMs: Long = 0,
@@ -94,6 +99,7 @@ data class PlayerUiState(
     val catalogError: String = "",
     val eqOpen: Boolean = false,
     val playPanelOpen: Boolean = false,
+    val nowOpen: Boolean = false,
     val pendingUpdate: UpdateInfo? = null,
     val updateBusy: Boolean = false,
     val updateMessage: String = "",
@@ -116,6 +122,9 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
     private var smbTarget: SmbTarget? = null
     private var webdavFolder: String = ""
     private var loadedToken: String = ""
+    private var folderItems: List<MediaItem> = emptyList()
+    private var allItems: List<MediaItem> = emptyList()
+    private var artLoading: String = ""
 
     private val listener = object : Player.Listener {
         override fun onEvents(player: Player, events: Player.Events) {
@@ -183,6 +192,8 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
     fun playLocal(track: Track) {
         val player = controller ?: return
         val items = _state.value.tracks.map { it.toMediaItem("local") }
+        folderItems = items
+        allItems = items
         val index = _state.value.tracks.indexOfFirst { it.id == track.id }.coerceAtLeast(0)
         startQueue(player, items, index)
     }
@@ -294,17 +305,24 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private fun playWebDav(entry: WebDavEntry) {
-        val player = controller ?: return
-        val audio = _state.value.webdavEntries.filter(::isWebDavAudio)
-        val items = audio.map { item ->
-            MediaItem.Builder()
-                .setMediaId("webdav:${item.name}")
-                .setUri(item.url)
-                .setMediaMetadata(MediaMetadata.Builder().setTitle(item.name).setArtist("WebDAV").build())
-                .build()
+        val folder = webdavFolder
+        val settings = _state.value.settings
+        val account = WebDavAccount(normalizeWebDav(settings.webdavUrl), settings.webdavUser, settings.webdavPassword)
+        viewModelScope.launch {
+            val direct = withContext(Dispatchers.IO) {
+                runCatching { webdav.collectAudio(account, folder, recursive = false) }
+                    .getOrDefault(_state.value.webdavEntries.filter(::isWebDavAudio))
+            }
+            val nested = withContext(Dispatchers.IO) {
+                runCatching { webdav.collectAudio(account, folder, recursive = true) }.getOrDefault(direct)
+            }
+            val player = controller ?: return@launch
+            folderItems = direct.map { it.toMediaItem() }
+            allItems = nested.map { it.toMediaItem() }
+            val queue = queueForMode(_state.value.settings.playMode)
+            val index = queue.indexOfFirst { it.mediaId == entry.url }.coerceAtLeast(0)
+            startQueue(player, queue.ifEmpty { folderItems }, index)
         }
-        val index = audio.indexOfFirst { it.url == entry.url }.coerceAtLeast(0)
-        startQueue(player, items, index)
     }
 
     fun saveSettings(next: PlayerSettings) {
@@ -491,30 +509,55 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private fun playSmb(entry: SmbEntry) {
-        val player = controller ?: return
         val current = smbTarget ?: return
-        val audio = _state.value.smbEntries.filter { !it.directory && isAudioName(it.name) }
-        val items = audio.map { item ->
-            MediaItem.Builder()
-                .setMediaId("smb:${item.name}")
-                .setUri(current.uriFor(item.name))
-                .setMediaMetadata(MediaMetadata.Builder().setTitle(item.name).setArtist(current.host).build())
-                .build()
+        val account = SmbAccount.from(_state.value.settings)
+        viewModelScope.launch {
+            val direct = withContext(Dispatchers.IO) {
+                runCatching { smbSessions.collectAudio(current, account, recursive = false) }.getOrDefault(emptyList())
+            }
+            val nested = withContext(Dispatchers.IO) {
+                runCatching { smbSessions.collectAudio(current, account, recursive = true) }.getOrDefault(direct)
+            }
+            val player = controller ?: return@launch
+            folderItems = direct.map { it.toMediaItem(current.host) }
+            allItems = nested.map { it.toMediaItem(current.host) }
+            val queue = queueForMode(_state.value.settings.playMode)
+            val index = queue.indexOfFirst { it.localConfiguration?.uri?.toString() == current.uriFor(entry.name) }.coerceAtLeast(0)
+            startQueue(player, queue.ifEmpty { folderItems }, index)
         }
-        val index = audio.indexOfFirst { it.name == entry.name }.coerceAtLeast(0)
-        startQueue(player, items, index)
     }
 
     fun setPlayPanel(open: Boolean) {
-        _state.update { it.copy(playPanelOpen = open) }
+        _state.update { it.copy(playPanelOpen = open, nowOpen = open) }
+    }
+
+    fun setNowOpen(open: Boolean) {
+        _state.update { it.copy(nowOpen = open, playPanelOpen = false) }
     }
 
     fun setPlayMode(mode: String) {
-        saveSettings(_state.value.settings.copy(playMode = PlayMode.from(mode).id))
+        val next = PlayMode.from(mode)
+        saveSettings(_state.value.settings.copy(playMode = next.id))
+        val player = controller ?: return
+        val queue = queueForMode(next.id)
+        val currentId = player.currentMediaItem?.mediaId
+        if (queue.isNotEmpty() && currentId != null && queue.any { it.mediaId == currentId } && player.mediaItemCount != queue.size) {
+            val index = queue.indexOfFirst { it.mediaId == currentId }.coerceAtLeast(0)
+            val position = player.currentPosition
+            val playing = player.playWhenReady
+            player.setMediaItems(queue, index, position)
+            player.prepare()
+            player.playWhenReady = playing
+        }
+        player.applyPlayMode(next)
     }
 
+    private fun queueForMode(mode: String): List<MediaItem> =
+        if (PlayMode.from(mode) == PlayMode.LoopFolder && folderItems.isNotEmpty()) folderItems else allItems.ifEmpty { folderItems }
+
     private fun startQueue(player: Player, items: List<MediaItem>, index: Int) {
-        player.setMediaItems(items, index, 0)
+        if (items.isEmpty()) return
+        player.setMediaItems(items, index.coerceIn(0, items.lastIndex), 0)
         player.applyPlayMode(PlayMode.from(_state.value.settings.playMode))
         player.prepare()
         player.play()
@@ -542,17 +585,56 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
 
     private fun publishNow(player: Player) {
         val meta = player.mediaMetadata
+        val item = player.currentMediaItem
+        val mediaId = item?.mediaId.orEmpty()
+        val previous = _state.value.now
+        val local = localTrack(mediaId)
+        val artwork = meta.artworkData ?: previous.artwork.takeIf { previous.mediaId == mediaId }
+        val year = (meta.releaseYear ?: meta.recordingYear)?.takeIf { it > 0 }?.toString()
+            ?: local?.year?.takeIf { it > 0 }?.toString()
+            ?: previous.year.takeIf { previous.mediaId == mediaId }.orEmpty()
+        val location = local?.location?.ifBlank { null }
+            ?: item?.localConfiguration?.uri?.toString().orEmpty()
         _state.update {
             it.copy(
                 now = NowPlaying(
-                    title = meta.title?.toString().orEmpty(),
-                    artist = meta.artist?.toString().orEmpty(),
+                    title = meta.title?.toString()?.ifBlank { null } ?: local?.title.orEmpty(),
+                    artist = meta.artist?.toString()?.ifBlank { null } ?: local?.artist.orEmpty(),
+                    album = meta.albumTitle?.toString()?.ifBlank { null } ?: local?.album.orEmpty(),
+                    year = year,
+                    location = location,
+                    artwork = artwork,
+                    mediaId = mediaId,
                     playing = player.isPlaying,
                     positionMs = player.currentPosition.coerceAtLeast(0),
                     durationMs = player.duration.coerceAtLeast(0),
-                    sourceLabel = player.currentMediaItem?.mediaId?.substringBefore(':').orEmpty(),
+                    sourceLabel = item?.localConfiguration?.uri?.scheme.orEmpty(),
                 ),
             )
+        }
+        if (artwork == null && local != null) loadAlbumArt(mediaId, local.albumId)
+    }
+
+    private fun localTrack(mediaId: String): Track? {
+        if (!mediaId.startsWith("local:")) return null
+        val id = mediaId.removePrefix("local:").toLongOrNull() ?: return null
+        return _state.value.tracks.firstOrNull { it.id == id }
+    }
+
+    private fun loadAlbumArt(mediaId: String, albumId: Long) {
+        if (albumId <= 0L || artLoading == mediaId) return
+        artLoading = mediaId
+        viewModelScope.launch {
+            val bytes = withContext(Dispatchers.IO) { library.albumArt(albumId) }
+            artLoading = ""
+            if (bytes == null) return@launch
+            _state.update { current ->
+                if (current.now.mediaId == mediaId && current.now.artwork == null) {
+                    current.copy(now = current.now.copy(artwork = bytes))
+                } else {
+                    current
+                }
+            }
         }
     }
 
@@ -565,6 +647,13 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
     }
 }
 
+private fun ru.ptplay.app.smb.SmbTrack.toMediaItem(host: String): MediaItem =
+    MediaItem.Builder()
+        .setMediaId(uri)
+        .setUri(uri)
+        .setMediaMetadata(MediaMetadata.Builder().setTitle(name).setArtist(host).build())
+        .build()
+
 private fun Track.toMediaItem(source: String): MediaItem =
     MediaItem.Builder()
         .setMediaId("$source:$id")
@@ -574,6 +663,14 @@ private fun Track.toMediaItem(source: String): MediaItem =
                 .setTitle(title)
                 .setArtist(artist)
                 .setAlbumTitle(album)
+                .apply { if (year > 0) setReleaseYear(year) }
                 .build(),
         )
+        .build()
+
+private fun WebDavEntry.toMediaItem(): MediaItem =
+    MediaItem.Builder()
+        .setMediaId(url)
+        .setUri(url)
+        .setMediaMetadata(MediaMetadata.Builder().setTitle(name).setArtist("WebDAV").build())
         .build()

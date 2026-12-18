@@ -1,5 +1,7 @@
 package ru.ptplay.app.ui
 
+import android.graphics.BitmapFactory
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -25,9 +27,12 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -47,25 +52,6 @@ fun MiniPlayer(state: PlayerUiState, vm: PlayerViewModel) {
             .background(Panel)
             .navigationBarsPadding(),
     ) {
-        if (state.playPanelOpen && hasTrack) {
-            Column(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 8.dp)) {
-                Text("Режим воспроизведения", color = Gold, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
-                ru.ptplay.app.playback.PlayMode.entries.forEach { mode ->
-                    val selected = state.settings.playMode == mode.id
-                    Text(
-                        mode.title,
-                        color = if (selected) Ink else MaterialTheme.colorScheme.onSurface,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(top = 6.dp)
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(if (selected) Gold else Mute.copy(alpha = 0.12f))
-                            .clickable { vm.setPlayMode(mode.id) }
-                            .padding(horizontal = 12.dp, vertical = 10.dp),
-                    )
-                }
-            }
-        }
         if (hasTrack && now.durationMs > 0) {
             LinearProgressIndicator(
                 progress = { (now.positionMs.toFloat() / now.durationMs).coerceIn(0f, 1f) },
@@ -82,21 +68,35 @@ fun MiniPlayer(state: PlayerUiState, vm: PlayerViewModel) {
                 .padding(horizontal = 14.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
+            val cover = remember(now.mediaId, now.artwork) {
+                now.artwork?.let { bytes ->
+                    BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
+                }
+            }
             Box(
                 Modifier
                     .size(48.dp)
                     .clip(RoundedCornerShape(14.dp))
                     .background(Gold.copy(alpha = 0.18f))
-                    .clickable(enabled = hasTrack) { vm.setPlayPanel(!state.playPanelOpen) },
+                    .clickable(enabled = hasTrack) { vm.setNowOpen(true) },
                 contentAlignment = Alignment.Center,
             ) {
-                Text(if (hasTrack) "♪" else "·", color = Gold, fontSize = 20.sp)
+                if (cover != null) {
+                    Image(
+                        cover,
+                        contentDescription = "Обложка",
+                        modifier = Modifier.size(48.dp),
+                        contentScale = ContentScale.Crop,
+                    )
+                } else {
+                    Text(if (hasTrack) "♪" else "·", color = Gold, fontSize = 20.sp)
+                }
             }
             Column(
                 Modifier
                     .weight(1f)
                     .padding(horizontal = 12.dp)
-                    .clickable(enabled = hasTrack) { vm.setPlayPanel(!state.playPanelOpen) },
+                    .clickable(enabled = hasTrack) { vm.setNowOpen(true) },
             ) {
                 Text(
                     if (hasTrack) now.title else "Ничего не играет",
@@ -146,6 +146,7 @@ fun MiniPlayer(state: PlayerUiState, vm: PlayerViewModel) {
                 }
             }
         }
+        if (hasTrack) PlayModeRow(state, vm)
         Spacer(Modifier.height(2.dp))
     }
 }

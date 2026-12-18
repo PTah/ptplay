@@ -52,20 +52,25 @@ class EqualizerAudioProcessor : BaseAudioProcessor() {
         val format = inputAudioFormat
         val current = snapshot
         if (current.version != appliedVersion) rebuild(current, format.sampleRate, format.channelCount)
-        val out = replaceOutputBuffer(inputBuffer.remaining())
+        // Копия до replaceOutputBuffer: входной буфер конвейера может совпасть с выходным.
+        val input = ByteBuffer.allocate(inputBuffer.remaining()).order(ByteOrder.LITTLE_ENDIAN)
+        val source = inputBuffer.duplicate().order(ByteOrder.LITTLE_ENDIAN)
+        input.put(source)
+        input.flip()
+        inputBuffer.position(inputBuffer.limit())
+        val out = replaceOutputBuffer(input.remaining())
         out.order(ByteOrder.LITTLE_ENDIAN)
-        inputBuffer.order(ByteOrder.LITTLE_ENDIAN)
         if (!current.enabled) {
-            out.put(inputBuffer)
+            out.put(input)
             out.flip()
             return
         }
         val channels = format.channelCount
         when (format.encoding) {
-            C.ENCODING_PCM_16BIT -> process16(inputBuffer, out, channels)
-            C.ENCODING_PCM_FLOAT -> processFloat(inputBuffer, out, channels)
-            C.ENCODING_PCM_24BIT -> process24(inputBuffer, out, channels)
-            C.ENCODING_PCM_32BIT -> process32(inputBuffer, out, channels)
+            C.ENCODING_PCM_16BIT -> process16(input, out, channels)
+            C.ENCODING_PCM_FLOAT -> processFloat(input, out, channels)
+            C.ENCODING_PCM_24BIT -> process24(input, out, channels)
+            C.ENCODING_PCM_32BIT -> process32(input, out, channels)
         }
         out.flip()
     }

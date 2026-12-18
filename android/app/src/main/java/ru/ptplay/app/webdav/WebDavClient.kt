@@ -62,6 +62,27 @@ class WebDavClient {
         }
     }
 
+    fun collectAudio(account: WebDavAccount, folderUrl: String, recursive: Boolean, limit: Int = 4000): List<WebDavEntry> {
+        val out = ArrayList<WebDavEntry>()
+        fun walk(folder: String) {
+            if (out.size >= limit) return
+            val entries = list(account, folder)
+            for (entry in entries) {
+                if (out.size >= limit) return
+                if (isWebDavAudio(entry)) out += entry
+            }
+            if (!recursive) return
+            for (entry in entries) {
+                if (out.size >= limit) return
+                if (!entry.directory) continue
+                if (entry.name.startsWith(".") || entry.name.startsWith("#")) continue
+                walk(entry.url)
+            }
+        }
+        walk(folderUrl)
+        return out
+    }
+
     fun request(account: WebDavAccount, url: String, position: Long): okhttp3.Response {
         val builder = Request.Builder().url(url).get().applyAuth(account)
         if (position > 0) builder.header("Range", "bytes=$position-")
