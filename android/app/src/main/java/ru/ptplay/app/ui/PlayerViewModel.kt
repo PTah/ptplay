@@ -49,8 +49,16 @@ import ru.ptplay.app.smb.SmbSessions
 import ru.ptplay.app.smb.SmbTarget
 import ru.ptplay.app.smb.isAudioName
 import ru.ptplay.app.smb.parseSmb
+import ru.ptplay.app.nfs.NfsAccount
+import ru.ptplay.app.nfs.NfsEntry
+import ru.ptplay.app.nfs.NfsSessions
+import ru.ptplay.app.nfs.NfsTarget
+import ru.ptplay.app.nfs.NfsTrack
+import ru.ptplay.app.nfs.parseNfs
 import ru.ptplay.app.torrent.RemoteResolver
 import ru.ptplay.app.update.UpdateClient
+import ru.ptplay.app.update.UpdateDownloadHub
+import ru.ptplay.app.update.UpdateDownloadService
 import ru.ptplay.app.update.UpdateInfo
 import ru.ptplay.app.update.versionNewer
 import android.content.Intent
@@ -104,6 +112,11 @@ data class PlayerUiState(
     val webdavEntries: List<WebDavEntry> = emptyList(),
     val webdavLoading: Boolean = false,
     val webdavError: String = "",
+    val nfsBrowsing: Boolean = false,
+    val nfsPath: String = "",
+    val nfsEntries: List<NfsEntry> = emptyList(),
+    val nfsLoading: Boolean = false,
+    val nfsError: String = "",
     val catalog: List<CatalogTrack> = emptyList(),
     val catalogLoading: Boolean = false,
     val catalogError: String = "",
@@ -131,6 +144,7 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
     private var loadedFolders: String? = null
     private val settingsStore = SettingsStore(app)
     private val smbSessions = SmbSessions()
+    private val nfsSessions = NfsSessions()
     private val webdav = WebDavClient()
     private val yandex = YandexCatalog()
     private val remote = RemoteResolver()
@@ -142,7 +156,9 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
 
     private var controller: MediaController? = null
     private var smbTarget: SmbTarget? = null
+    private var nfsTarget: NfsTarget? = null
     private var webdavFolder: String = ""
+    private var launchedApk: String = ""
     private var loadedToken: String = ""
     private var folderItems: List<MediaItem> = emptyList()
     private var treeItems: List<MediaItem> = emptyList()
@@ -196,6 +212,30 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
             }
         }
         connect()
+        viewModelScope.launch {
+            UpdateDownloadHub.state.collect { download ->
+                if (download.busy || download.error.isNotBlank() || download.done) {
+                    _state.update {
+                        it.copy(
+                            updateBusy = download.busy,
+                            updateProgress = download.progress,
+                            updateMessage = download.message.ifBlank { it.updateMessage },
+                        )
+                    }
+                }
+                if (download.done && download.apkPath.isNotBlank() && download.apkPath != launchedApk) {
+                    launchedApk = download.apkPath
+                    launchInstaller(download.apkPath)
+                    UpdateDownloadHub.consumeDone()
+                    val mandatory = _state.value.pendingUpdate?.mandatory == true
+                    if (!mandatory) {
+                        _state.update { it.copy(pendingUpdate = null, updateBusy = false, updateProgress = -1f, updateMessage = "") }
+                    } else {
+                        _state.update { it.copy(updateBusy = false, updateProgress = -1f) }
+                    }
+                }
+            }
+        }
         viewModelScope.launch {
             while (true) {
                 delay(400)
@@ -627,38 +667,25 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
             _state.update { it.copy(updateMessage = "Разрешите установку из этого источника и нажмите «Обновить» снова") }
             return
         }
-        viewModelScope.launch {
-            _state.update { it.copy(updateBusy = true, updateMessage = "Загрузка…", updateProgress = 0f) }
-            val result = withContext(Dispatchers.IO) {
-                runCatching {
-                    updates.download(info, app.cacheDir) { read, total ->
-                        val progress = if (total > 0) (read.toFloat() / total).coerceIn(0f, 1f) else -1f
-                        val text = if (total > 0) {
-                            "Загрузка ${(progress * 100).toInt()}%"
-                        } else {
-                            "Загрузка ${read / (1024 * 1024)} МБ"
-                        }
-                        _state.update { it.copy(updateProgress = progress, updateMessage = text) }
-                    }
-                }
-            }
-            result.fold(
-                onSuccess = { apk ->
-                    val uri = FileProvider.getUriForFile(app, "${app.packageName}.fileprovider", apk)
-                    val intent = Intent(Intent.ACTION_VIEW).apply {
-                        setDataAndType(uri, "application/vnd.android.package-archive")
-                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                    }
-                    app.startActivity(intent)
-                    if (!info.mandatory) _state.update { it.copy(pendingUpdate = null, updateBusy = false, updateProgress = -1f, updateMessage = "") }
-                    else _state.update { it.copy(updateBusy = false, updateProgress = -1f) }
-                },
-                onFailure = { err ->
-                    _state.update { it.copy(updateBusy = false, updateProgress = -1f, updateMessage = err.message ?: "Не удалось скачать обновление") }
-                },
-            )
+        launchedApk = ""
+        _state.update { it.copy(updateBusy = true, updateMessage = "Загрузка…", updateProgress = 0f) }
+        UpdateDownloadService.start(app, info)
+    }
+
+    private fun launchInstaller(apkPath: String) {
+        val app = getApplication<Application>()
+        val apk = java.io.File(apkPath)
+        if (!apk.exists()) {
+            _state.update { it.copy(updateBusy = false, updateMessage = "Файл обновления не найден") }
+            return
         }
+        val uri = FileProvider.getUriForFile(app, "${app.packageName}.fileprovider", apk)
+        val intent = Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(uri, "application/vnd.android.package-archive")
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        app.startActivity(intent)
     }
 
     fun setEqOpen(open: Boolean) {
@@ -703,6 +730,100 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
     private fun applyEq(settings: PlayerSettings) {
         val layout = EqLayout.fromBands(settings.eqBands)
         EqualizerHub.apply(settings.eqEnabled, layout, parseGains(settings.eqGains, layout), settings.eqPreampDb)
+    }
+
+    fun openNfs() {
+        val target = parseNfs(_state.value.settings.nfsUrl)
+        if (target == null) {
+            _state.update { it.copy(nfsBrowsing = true, nfsError = "Укажите NFS в Настройках: nfs://host/export", nfsEntries = emptyList()) }
+            return
+        }
+        nfsTarget = target
+        loadNfs(target)
+    }
+
+    fun closeNfs() {
+        nfsTarget = null
+        _state.update { it.copy(nfsBrowsing = false, nfsEntries = emptyList(), nfsError = "", nfsPath = "") }
+    }
+
+    fun enterNfs(entry: NfsEntry) {
+        val current = nfsTarget ?: return
+        if (entry.directory) {
+            val next = current.child(entry.name)
+            nfsTarget = next
+            loadNfs(next)
+        } else if (isAudioName(entry.name)) {
+            playNfs(entry)
+        }
+    }
+
+    fun nfsUp() {
+        val current = nfsTarget ?: return
+        if (current.path.isBlank()) {
+            closeNfs()
+            return
+        }
+        val parent = current.parent()
+        nfsTarget = parent
+        loadNfs(parent)
+    }
+
+    fun playNfsFolder(name: String? = null) {
+        val current = nfsTarget ?: return
+        val folder = if (name.isNullOrBlank()) current else current.child(name)
+        val account = NfsAccount(_state.value.settings.nfsUser, _state.value.settings.nfsPassword)
+        playRemoteFolder(
+            label = folder.uriFor(),
+            load = { nfsSessions.collectAudio(folder, account, recursive = true).map { it.toMediaItem() } },
+        )
+    }
+
+    private fun loadNfs(target: NfsTarget) {
+        viewModelScope.launch {
+            _state.update {
+                it.copy(
+                    nfsBrowsing = true,
+                    nfsLoading = true,
+                    nfsError = "",
+                    nfsPath = target.uriFor(),
+                )
+            }
+            val settings = _state.value.settings
+            val account = NfsAccount(settings.nfsUser, settings.nfsPassword)
+            val result = withContext(Dispatchers.IO) { runCatching { nfsSessions.list(target, account) } }
+            _state.update {
+                result.fold(
+                    onSuccess = { entries -> it.copy(nfsLoading = false, nfsEntries = entries, nfsError = "") },
+                    onFailure = { err -> it.copy(nfsLoading = false, nfsEntries = emptyList(), nfsError = err.message ?: "Ошибка NFS") },
+                )
+            }
+        }
+    }
+
+    private fun playNfs(entry: NfsEntry) {
+        catalogMode = false
+        savable = null
+        _state.update { it.copy(canSave = false, saveMessage = "", saveCatalogId = "") }
+        val current = nfsTarget ?: return
+        val account = NfsAccount(_state.value.settings.nfsUser, _state.value.settings.nfsPassword)
+        viewModelScope.launch {
+            val direct = withContext(Dispatchers.IO) {
+                runCatching { nfsSessions.collectAudio(current, account, recursive = false) }.getOrDefault(emptyList())
+            }
+            val nested = withContext(Dispatchers.IO) {
+                runCatching { nfsSessions.collectAudio(current, account, recursive = true) }.getOrDefault(direct)
+            }
+            val player = controller ?: return@launch
+            folderItems = direct.map { it.toMediaItem() }
+            treeItems = nested.map { it.toMediaItem() }
+            allItems = treeItems
+            shareQueueReady = false
+            val queue = activeQueue()
+            val index = queue.indexOfFirst { it.mediaId == current.uriFor(entry.name) }.coerceAtLeast(0)
+            startQueue(player, queue.ifEmpty { folderItems }, index)
+            ensureShareQueue()
+        }
     }
 
     fun openSmb() {
@@ -855,6 +976,12 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
             val loaded = withContext(Dispatchers.IO) {
                 runCatching {
                     when {
+                        nfsTarget != null || _state.value.now.location.startsWith("nfs://") -> {
+                            val root = parseNfs(settings.nfsUrl)
+                            if (root == null) emptyList()
+                            else nfsSessions.collectAudio(root, NfsAccount(settings.nfsUser, settings.nfsPassword), recursive = true)
+                                .map { it.toMediaItem() }
+                        }
                         smbTarget != null || _state.value.now.location.startsWith("smb://") -> {
                             val root = parseSmb(settings.smbUrl)?.let { SmbTarget(it.host, it.share, "") }
                             if (root == null) emptyList()
@@ -988,6 +1115,7 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
         controller?.release()
         controller = null
         smbSessions.close()
+        nfsSessions.close()
         super.onCleared()
     }
 }
@@ -1028,5 +1156,12 @@ private fun WebDavEntry.toMediaItem(): MediaItem =
     MediaItem.Builder()
         .setMediaId(url)
         .setUri(url)
+        .setMediaMetadata(MediaMetadata.Builder().setTitle(name).build())
+        .build()
+
+private fun NfsTrack.toMediaItem(): MediaItem =
+    MediaItem.Builder()
+        .setMediaId(uri)
+        .setUri(uri)
         .setMediaMetadata(MediaMetadata.Builder().setTitle(name).build())
         .build()

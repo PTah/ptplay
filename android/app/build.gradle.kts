@@ -15,13 +15,14 @@ if (keystorePropertiesFile.exists()) {
 android {
     namespace = "ru.ptplay.app"
     compileSdk = 36
+    buildToolsVersion = "36.1.0"
 
     defaultConfig {
         applicationId = "ru.ptplay.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 17
-        versionName = "0.2.4"
+        versionCode = 18
+        versionName = "0.2.5"
     }
 
     signingConfigs {
@@ -102,4 +103,5 @@ dependencies {
     implementation("com.hierynomus:smbj:0.14.0")
     implementation("org.slf4j:slf4j-nop:2.0.9")
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
+    implementation("com.emc.ecs:nfs-client:1.1.0")
 }

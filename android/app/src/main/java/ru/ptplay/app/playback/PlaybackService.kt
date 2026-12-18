@@ -16,6 +16,7 @@ import ru.ptplay.app.eq.EqLayout
 import ru.ptplay.app.eq.EqualizerHub
 import ru.ptplay.app.eq.parseGains
 import ru.ptplay.app.settings.SettingsStore
+import ru.ptplay.app.nfs.NfsSessions
 import ru.ptplay.app.smb.RemoteConfig
 import ru.ptplay.app.smb.SmbSessions
 import ru.ptplay.app.webdav.WebDavClient
@@ -31,6 +32,7 @@ class PlaybackService : MediaSessionService() {
     private var session: MediaSession? = null
     private val smbSessions = SmbSessions()
     private val webdav = WebDavClient()
+    private val nfsSessions = NfsSessions()
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
     override fun onCreate() {
@@ -53,7 +55,7 @@ class PlaybackService : MediaSessionService() {
             .build()
         val exo = ExoPlayer.Builder(this, renderers)
             .setLoadControl(loadControl)
-            .setMediaSourceFactory(DefaultMediaSourceFactory(PtPlayDataSourceFactory(this, smbSessions, webdav)))
+            .setMediaSourceFactory(DefaultMediaSourceFactory(PtPlayDataSourceFactory(this, smbSessions, webdav, nfsSessions)))
             .setAudioAttributes(
                 AudioAttributes.Builder()
                     .setUsage(C.USAGE_MEDIA)
@@ -86,6 +88,7 @@ class PlaybackService : MediaSessionService() {
         session = null
         player = null
         smbSessions.close()
+        nfsSessions.close()
         scope.cancel()
         super.onDestroy()
     }

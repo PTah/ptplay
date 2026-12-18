@@ -27,6 +27,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import ru.ptplay.app.nfs.NfsEntry
 import ru.ptplay.app.smb.isAudioName
 import ru.ptplay.app.webdav.isWebDavAudio
 import ru.ptplay.app.ui.PlayerUiState
@@ -87,6 +88,30 @@ fun NetworkLibraryPage(state: PlayerUiState, vm: PlayerViewModel) {
         }
         return
     }
+    if (state.nfsBrowsing) {
+        RemoteBrowser(
+            path = state.nfsPath,
+            loading = state.nfsLoading,
+            error = state.nfsError.ifBlank { state.playError },
+            busy = state.folderPlayBusy,
+            onBack = vm::nfsUp,
+            onPlayFolder = { vm.playNfsFolder() },
+        ) {
+            items(state.nfsEntries, key = { it.name }) { entry: NfsEntry ->
+                RemoteRow(
+                    name = entry.name,
+                    directory = entry.directory,
+                    size = entry.size,
+                    playable = entry.directory || isAudioName(entry.name),
+                    playing = !entry.directory && state.now.mediaId == state.nfsPath.trimEnd('/') + "/" + entry.name,
+                    onPlayFolder = if (entry.directory) ({ vm.playNfsFolder(entry.name) }) else null,
+                ) {
+                    vm.enterNfs(entry)
+                }
+            }
+        }
+        return
+    }
     val s = state.settings
     Column(
         Modifier
@@ -95,15 +120,15 @@ fun NetworkLibraryPage(state: PlayerUiState, vm: PlayerViewModel) {
             .padding(horizontal = 16.dp, vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        Text("Нажмите SMB или WebDAV. Логин и пароль задаются в Настройках. NFS — следующим шагом.", color = Mute, fontSize = 14.sp, modifier = Modifier.padding(horizontal = 6.dp))
+        Text("Нажмите SMB, WebDAV или NFS. Логин и пароль задаются в Настройках.", color = Mute, fontSize = 14.sp, modifier = Modifier.padding(horizontal = 6.dp))
         SourceCard("SMB", "Windows / NAS", s.smbUrl, onClick = vm::openSmb)
         SourceCard("WebDAV", "Яндекс.Диск и свой сервер", s.webdavUrl, onClick = vm::openWebDav)
-        SourceCard("NFS", nfsHint(s.nfsUser), s.nfsUrl, onClick = null)
+        SourceCard("NFS", nfsHint(s.nfsUser), s.nfsUrl, onClick = vm::openNfs)
     }
 }
 
 private fun nfsHint(user: String): String =
-    if (user.isBlank()) "Домашний NAS, клиент ещё не открывает шару" else "Учётка сохранена, клиент NFS ещё не открывает шару"
+    if (user.isBlank()) "Домашний NAS, NFSv3" else "UID $user, NFSv3"
 
 @Composable
 private fun RemoteBrowser(

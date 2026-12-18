@@ -17,8 +17,9 @@ data class UpdateInfo(
 
 class UpdateClient {
     private val http = OkHttpClient.Builder()
-        .connectTimeout(15, TimeUnit.SECONDS)
-        .readTimeout(120, TimeUnit.SECONDS)
+        .connectTimeout(20, TimeUnit.SECONDS)
+        .readTimeout(60, TimeUnit.SECONDS)
+        .retryOnConnectionFailure(true)
         .build()
 
     fun latestGithub(): UpdateInfo {
@@ -57,20 +58,69 @@ class UpdateClient {
     }
 
     fun download(info: UpdateInfo, dir: File, onProgress: (Long, Long) -> Unit): File {
+        val part = File(dir, "ptplay-update.apk.part")
+        val out = File(dir, "ptplay-update.apk")
+        val expectedReady = info.sha256
+        if (out.exists() && !expectedReady.isNullOrBlank() && sha256(out).equals(expectedReady, ignoreCase = true)) {
+            onProgress(out.length(), out.length())
+            return out
+        }
+        var lastError: Exception? = null
+        repeat(8) { attempt ->
+            try {
+                fetch(info.url, part, onProgress)
+                val expected = info.sha256
+                if (!expected.isNullOrBlank()) {
+                    val actual = sha256(part)
+                    if (!actual.equals(expected, ignoreCase = true)) {
+                        part.delete()
+                        error("Хеш APK не совпал")
+                    }
+                }
+                if (out.exists()) out.delete()
+                if (!part.renameTo(out)) {
+                    part.copyTo(out, overwrite = true)
+                    part.delete()
+                }
+                onProgress(out.length(), out.length())
+                return out
+            } catch (err: Exception) {
+                lastError = err
+                if (attempt == 7) throw err
+                Thread.sleep(1000L * (attempt + 1))
+            }
+        }
+        throw lastError ?: IllegalStateException("Не удалось скачать обновление")
+    }
+
+    private fun fetch(url: String, part: File, onProgress: (Long, Long) -> Unit) {
+        val existing = if (part.exists()) part.length() else 0L
         val request = Request.Builder()
-            .url(info.url)
+            .url(url)
             .header("User-Agent", "ptplay")
+            .apply { if (existing > 0L) header("Range", "bytes=$existing-") }
             .get()
             .build()
         http.newCall(request).execute().use { response ->
-            if (!response.isSuccessful) error("Не скачался APK: ${response.code}")
+            if (response.code == 416) {
+                part.delete()
+                error("Сервер не принял докачку")
+            }
+            if (!response.isSuccessful && response.code != 206) error("Не скачался APK: ${response.code}")
             val body = response.body ?: error("Пустой ответ обновления")
-            val total = body.contentLength()
-            val out = File(dir, "ptplay-update.apk")
+            val append = response.code == 206 && existing > 0L
+            if (!append && existing > 0L) part.delete()
+            val start = if (append) existing else 0L
+            val total = when {
+                body.contentLength() > 0 && append -> start + body.contentLength()
+                body.contentLength() > 0 -> body.contentLength()
+                else -> -1L
+            }
             body.byteStream().use { input ->
-                out.outputStream().use { output ->
+                java.io.FileOutputStream(part, append).use { output ->
                     val buffer = ByteArray(64 * 1024)
-                    var readTotal = 0L
+                    var readTotal = start
+                    onProgress(readTotal, total)
                     while (true) {
                         val read = input.read(buffer)
                         if (read <= 0) break
@@ -78,17 +128,10 @@ class UpdateClient {
                         readTotal += read
                         onProgress(readTotal, total)
                     }
+                    output.flush()
                 }
             }
-            val expected = info.sha256
-            if (!expected.isNullOrBlank()) {
-                val actual = sha256(out)
-                if (!actual.equals(expected, ignoreCase = true)) {
-                    out.delete()
-                    error("Хеш APK не совпал")
-                }
-            }
-            return out
+            if (total > 0 && part.length() < total) error("Загрузка оборвалась")
         }
     }
 

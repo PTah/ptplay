@@ -112,7 +112,7 @@ fun SettingsPage(state: PlayerUiState, vm: PlayerViewModel) {
         Field("Пользователь WebDAV", draft.webdavUser) { edit(draft.copy(webdavUser = it)) }
         Field("Пароль WebDAV", draft.webdavPassword, password = true) { edit(draft.copy(webdavPassword = it)) }
 
-        Section("NFS", "У обычного NFS логина часто нет: сервер пускает по IP. Поля нужны, если экспорт закрыт учёткой. Открытие NFS — следующий шаг.")
+        Section("NFS", "Адрес экспорта NFSv3. Логин — числовой UID, если сервер пускает не всех. На Android клиент ходит с порта выше 1024: на NAS включите insecure / non-privileged ports.")
         Field("Адрес NFS", draft.nfsUrl, hint = "nfs://10.0.0.1/music") { edit(draft.copy(nfsUrl = it)) }
         Field("Пользователь NFS", draft.nfsUser) { edit(draft.copy(nfsUser = it)) }
         Field("Пароль NFS", draft.nfsPassword, password = true) { edit(draft.copy(nfsPassword = it)) }
@@ -160,7 +160,7 @@ fun SettingsPage(state: PlayerUiState, vm: PlayerViewModel) {
             Text(state.updateMessage, color = Mute, fontSize = 13.sp)
         }
         Spacer(Modifier.height(8.dp))
-        Text("После сохранения откройте «Сетевые библиотеки» и нажмите SMB или WebDAV.", color = Mute, fontSize = 13.sp)
+        Text("После сохранения откройте «Сетевые библиотеки» и нажмите SMB, WebDAV или NFS.", color = Mute, fontSize = 13.sp)
         Spacer(Modifier.height(16.dp))
     }
 }
