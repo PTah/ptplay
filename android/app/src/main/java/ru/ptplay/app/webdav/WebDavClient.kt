@@ -62,18 +62,15 @@ class WebDavClient {
         }
     }
 
-    fun collectAudio(account: WebDavAccount, folderUrl: String, recursive: Boolean, limit: Int = 4000): List<WebDavEntry> {
+    fun collectAudio(account: WebDavAccount, folderUrl: String, recursive: Boolean): List<WebDavEntry> {
         val out = ArrayList<WebDavEntry>()
         fun walk(folder: String) {
-            if (out.size >= limit) return
             val entries = list(account, folder)
             for (entry in entries) {
-                if (out.size >= limit) return
                 if (isWebDavAudio(entry)) out += entry
             }
             if (!recursive) return
             for (entry in entries) {
-                if (out.size >= limit) return
                 if (!entry.directory) continue
                 if (entry.name.startsWith(".") || entry.name.startsWith("#")) continue
                 walk(entry.url)

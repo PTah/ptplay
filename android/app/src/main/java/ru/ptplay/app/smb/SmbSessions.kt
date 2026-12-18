@@ -67,20 +67,17 @@ class SmbSessions {
             .sortedWith(compareByDescending<SmbEntry> { it.directory }.thenBy { it.name.lowercase() })
     }
 
-    fun collectAudio(target: SmbTarget, account: SmbAccount, recursive: Boolean, limit: Int = 4000): List<SmbTrack> {
+    fun collectAudio(target: SmbTarget, account: SmbAccount, recursive: Boolean): List<SmbTrack> {
         val out = ArrayList<SmbTrack>()
         fun walk(dir: SmbTarget) {
-            if (out.size >= limit) return
             val entries = list(dir, account)
             for (entry in entries) {
-                if (out.size >= limit) return
                 if (!entry.directory && isAudioName(entry.name)) {
                     out += SmbTrack(name = entry.name, uri = dir.uriFor(entry.name), folder = dir.uriFor())
                 }
             }
             if (!recursive) return
             for (entry in entries) {
-                if (out.size >= limit) return
                 if (!entry.directory) continue
                 if (entry.name.startsWith("#") || entry.name.startsWith("$") || entry.name.startsWith(".")) continue
                 walk(dir.child(entry.name))
