@@ -10,6 +10,8 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
+import ru.ptplay.app.playback.PlayOrder
+import ru.ptplay.app.playback.PlayRepeat
 import ru.ptplay.app.eq.EqLayout
 import ru.ptplay.app.eq.EqualizerHub
 import ru.ptplay.app.eq.parseGains
@@ -36,7 +38,7 @@ class PlaybackService : MediaSessionService() {
             SettingsStore(this@PlaybackService).flow.collect { settings ->
                 val layout = EqLayout.fromBands(settings.eqBands)
                 EqualizerHub.apply(settings.eqEnabled, layout, parseGains(settings.eqGains, layout), settings.eqPreampDb)
-                player?.applyPlayMode(PlayMode.from(settings.playMode))
+                player?.applyPlayMode(PlayOrder.from(settings.playOrder), PlayRepeat.from(settings.playRepeat))
             }
         }
         val renderers = PtPlayRenderersFactory(this)

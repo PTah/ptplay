@@ -146,7 +146,7 @@ fun MiniPlayer(state: PlayerUiState, vm: PlayerViewModel) {
                 }
             }
         }
-        if (hasTrack) PlayModeRow(state, vm)
+        PlayModeRow(state, vm)
         Spacer(Modifier.height(2.dp))
     }
 }

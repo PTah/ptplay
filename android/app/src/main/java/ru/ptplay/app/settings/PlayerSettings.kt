@@ -40,7 +40,9 @@ data class PlayerSettings(
     val eqGains: String = "",
     val eqPreampDb: Float = 0f,
     val updateUrl: String = "",
-    val playMode: String = "order",
+    val playOrder: String = "order",
+    val playScope: String = "tree",
+    val playRepeat: String = "all",
 )
 
 class SettingsStore(private val context: Context) {
@@ -73,7 +75,9 @@ class SettingsStore(private val context: Context) {
             eqGains = prefs[EQ_GAINS].orEmpty(),
             eqPreampDb = prefs[EQ_PREAMP] ?: 0f,
             updateUrl = prefs[UPDATE_URL].orEmpty(),
-            playMode = prefs[PLAY_MODE] ?: "order",
+            playOrder = prefs[PLAY_ORDER] ?: migratedOrder(prefs[PLAY_MODE]),
+            playScope = prefs[PLAY_SCOPE] ?: migratedScope(prefs[PLAY_MODE]),
+            playRepeat = prefs[PLAY_REPEAT] ?: migratedRepeat(prefs[PLAY_MODE]),
         )
     }
 
@@ -107,7 +111,9 @@ class SettingsStore(private val context: Context) {
                 eqGains = prefs[EQ_GAINS].orEmpty(),
                 eqPreampDb = prefs[EQ_PREAMP] ?: 0f,
                 updateUrl = prefs[UPDATE_URL].orEmpty(),
-                playMode = prefs[PLAY_MODE] ?: "order",
+                playOrder = prefs[PLAY_ORDER] ?: migratedOrder(prefs[PLAY_MODE]),
+                playScope = prefs[PLAY_SCOPE] ?: migratedScope(prefs[PLAY_MODE]),
+                playRepeat = prefs[PLAY_REPEAT] ?: migratedRepeat(prefs[PLAY_MODE]),
             )
             val next = transform(current)
             prefs[INDEXER_URL] = next.indexerUrl
@@ -137,8 +143,20 @@ class SettingsStore(private val context: Context) {
             prefs[EQ_GAINS] = next.eqGains
             prefs[EQ_PREAMP] = next.eqPreampDb
             prefs[UPDATE_URL] = next.updateUrl
-            prefs[PLAY_MODE] = next.playMode
+            prefs[PLAY_ORDER] = next.playOrder
+            prefs[PLAY_SCOPE] = next.playScope
+            prefs[PLAY_REPEAT] = next.playRepeat
         }
+    }
+
+    private fun migratedOrder(old: String?): String = if (old == "random") "random" else "order"
+
+    private fun migratedScope(old: String?): String = if (old == "loop_folder") "folder" else "tree"
+
+    private fun migratedRepeat(old: String?): String = when (old) {
+        "loop_one" -> "one"
+        "loop_folder" -> "folder"
+        else -> "all"
     }
 
     private companion object {
@@ -170,5 +188,8 @@ class SettingsStore(private val context: Context) {
         val EQ_PREAMP = floatPreferencesKey("eq_preamp")
         val UPDATE_URL = stringPreferencesKey("update_url")
         val PLAY_MODE = stringPreferencesKey("play_mode")
+        val PLAY_ORDER = stringPreferencesKey("play_order")
+        val PLAY_SCOPE = stringPreferencesKey("play_scope")
+        val PLAY_REPEAT = stringPreferencesKey("play_repeat")
     }
 }
