@@ -1,0 +1,579 @@
+package ru.ptplay.app.ui
+
+import android.app.Application
+import android.content.ComponentName
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import androidx.media3.common.MediaItem
+import androidx.media3.common.MediaMetadata
+import androidx.media3.common.Player
+import androidx.media3.session.MediaController
+import androidx.media3.session.SessionToken
+import com.google.common.util.concurrent.MoreExecutors
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import ru.ptplay.app.catalog.CatalogTrack
+import ru.ptplay.app.catalog.YandexCatalog
+import ru.ptplay.app.catalog.matchLocal
+import ru.ptplay.app.eq.EqLayout
+import ru.ptplay.app.eq.EqualizerHub
+import ru.ptplay.app.eq.formatGains
+import ru.ptplay.app.eq.parseGains
+import ru.ptplay.app.eq.presetGains
+import ru.ptplay.app.eq.remapGains
+import ru.ptplay.app.library.MediaStoreLibrary
+import ru.ptplay.app.library.Track
+import ru.ptplay.app.playback.PlayMode
+import ru.ptplay.app.playback.PlaybackService
+import ru.ptplay.app.playback.applyPlayMode
+import ru.ptplay.app.settings.PlayerSettings
+import ru.ptplay.app.settings.SettingsStore
+import ru.ptplay.app.smb.RemoteConfig
+import ru.ptplay.app.smb.SmbAccount
+import ru.ptplay.app.smb.SmbEntry
+import ru.ptplay.app.smb.SmbSessions
+import ru.ptplay.app.smb.SmbTarget
+import ru.ptplay.app.smb.isAudioName
+import ru.ptplay.app.smb.parseSmb
+import ru.ptplay.app.update.UpdateClient
+import ru.ptplay.app.update.UpdateInfo
+import ru.ptplay.app.update.versionNewer
+import android.content.Intent
+import android.net.Uri
+import android.os.Build
+import android.provider.Settings
+import androidx.core.content.FileProvider
+import ru.ptplay.app.BuildConfig
+import ru.ptplay.app.webdav.WebDavAccount
+import ru.ptplay.app.webdav.WebDavClient
+import ru.ptplay.app.webdav.WebDavEntry
+import ru.ptplay.app.webdav.isWebDavAudio
+import ru.ptplay.app.webdav.normalizeWebDav
+
+enum class HomeMode(val title: String, val subtitle: String) {
+    Local("Локальная", "файлы на устройстве"),
+    Network("Сеть", "WebDAV · SMB · NFS"),
+    Discover("Обзор", "топы · рекомендации · поток"),
+    Settings("Настройки", "серверы и тракт"),
+}
+
+data class NowPlaying(
+    val title: String = "",
+    val artist: String = "",
+    val playing: Boolean = false,
+    val positionMs: Long = 0,
+    val durationMs: Long = 0,
+    val sourceLabel: String = "",
+)
+
+data class PlayerUiState(
+    val mode: HomeMode = HomeMode.Local,
+    val tracks: List<Track> = emptyList(),
+    val libraryReady: Boolean = false,
+    val permissionNeeded: Boolean = true,
+    val now: NowPlaying = NowPlaying(),
+    val settings: PlayerSettings = PlayerSettings(),
+    val smbBrowsing: Boolean = false,
+    val smbPath: String = "",
+    val smbEntries: List<SmbEntry> = emptyList(),
+    val smbLoading: Boolean = false,
+    val smbError: String = "",
+    val webdavBrowsing: Boolean = false,
+    val webdavPath: String = "",
+    val webdavEntries: List<WebDavEntry> = emptyList(),
+    val webdavLoading: Boolean = false,
+    val webdavError: String = "",
+    val catalog: List<CatalogTrack> = emptyList(),
+    val catalogLoading: Boolean = false,
+    val catalogError: String = "",
+    val eqOpen: Boolean = false,
+    val playPanelOpen: Boolean = false,
+    val pendingUpdate: UpdateInfo? = null,
+    val updateBusy: Boolean = false,
+    val updateMessage: String = "",
+    val updateProgress: Float = -1f,
+)
+
+class PlayerViewModel(app: Application) : AndroidViewModel(app) {
+    private val library = MediaStoreLibrary(app)
+    private val settingsStore = SettingsStore(app)
+    private val smbSessions = SmbSessions()
+    private val webdav = WebDavClient()
+    private val yandex = YandexCatalog()
+    private val updates = UpdateClient()
+    private var checkedFeed: String = ""
+    private var updateChecking = false
+    private val _state = MutableStateFlow(PlayerUiState())
+    val state: StateFlow<PlayerUiState> = _state.asStateFlow()
+
+    private var controller: MediaController? = null
+    private var smbTarget: SmbTarget? = null
+    private var webdavFolder: String = ""
+    private var loadedToken: String = ""
+
+    private val listener = object : Player.Listener {
+        override fun onEvents(player: Player, events: Player.Events) {
+            publishNow(player)
+        }
+    }
+
+    init {
+        viewModelScope.launch {
+            settingsStore.flow.collect { settings ->
+                RemoteConfig.settings = settings
+                applyEq(settings)
+                _state.update { current ->
+                    current.copy(
+                        settings = settings,
+                        catalog = current.catalog.map { item ->
+                            item.copy(localTrackId = matchLocal(item.title, item.artist, current.tracks))
+                        },
+                    )
+                }
+                if (settings.yandexToken.isNotBlank() && settings.yandexToken != loadedToken) {
+                    loadCatalog()
+                }
+                applyPlayMode(settings.playMode)
+                if (checkedFeed.isBlank()) {
+                    checkedFeed = "github"
+                    checkUpdate(manual = false)
+                }
+            }
+        }
+        connect()
+        viewModelScope.launch {
+            while (true) {
+                delay(400)
+                controller?.let(::publishNow)
+            }
+        }
+    }
+
+    fun setMode(mode: HomeMode) {
+        _state.update { it.copy(mode = mode) }
+    }
+
+    fun onPermission(granted: Boolean) {
+        _state.update { it.copy(permissionNeeded = !granted) }
+        if (granted) refreshLibrary()
+    }
+
+    fun refreshLibrary() {
+        viewModelScope.launch {
+            val tracks = withContext(Dispatchers.IO) { library.loadTracks() }
+            _state.update { current ->
+                current.copy(
+                    tracks = tracks,
+                    libraryReady = true,
+                    permissionNeeded = false,
+                    catalog = current.catalog.map { item ->
+                        item.copy(localTrackId = matchLocal(item.title, item.artist, tracks))
+                    },
+                )
+            }
+        }
+    }
+
+    fun playLocal(track: Track) {
+        val player = controller ?: return
+        val items = _state.value.tracks.map { it.toMediaItem("local") }
+        val index = _state.value.tracks.indexOfFirst { it.id == track.id }.coerceAtLeast(0)
+        startQueue(player, items, index)
+    }
+
+    fun togglePlay() {
+        val player = controller ?: return
+        if (player.isPlaying) player.pause() else player.play()
+    }
+
+    fun skipNext() {
+        controller?.seekToNextMediaItem()
+    }
+
+    fun skipPrev() {
+        controller?.seekToPreviousMediaItem()
+    }
+
+    fun seek(fraction: Float) {
+        val player = controller ?: return
+        val duration = player.duration.takeIf { it > 0 } ?: return
+        player.seekTo((duration * fraction).toLong())
+    }
+
+    fun loadCatalog() {
+        val token = _state.value.settings.yandexToken.trim()
+        if (token.isBlank()) {
+            loadedToken = ""
+            _state.update { it.copy(catalog = emptyList(), catalogLoading = false, catalogError = "Укажите токен Яндекс Музыки в Настройках") }
+            return
+        }
+        viewModelScope.launch {
+            _state.update { it.copy(catalogLoading = true, catalogError = "") }
+            val result = withContext(Dispatchers.IO) { runCatching { yandex.chart(token) } }
+            loadedToken = token
+            _state.update { current ->
+                result.fold(
+                    onSuccess = { items ->
+                        current.copy(
+                            catalogLoading = false,
+                            catalogError = "",
+                            catalog = items.map { item ->
+                                item.copy(localTrackId = matchLocal(item.title, item.artist, current.tracks))
+                            },
+                        )
+                    },
+                    onFailure = { err ->
+                        current.copy(catalogLoading = false, catalog = emptyList(), catalogError = err.message ?: "Каталог недоступен")
+                    },
+                )
+            }
+        }
+    }
+
+    fun playCatalog(item: CatalogTrack) {
+        val localId = item.localTrackId ?: return
+        val track = _state.value.tracks.firstOrNull { it.id == localId } ?: return
+        playLocal(track)
+    }
+
+    fun openWebDav() {
+        val base = normalizeWebDav(_state.value.settings.webdavUrl)
+        if (base.isBlank()) {
+            _state.update { it.copy(webdavBrowsing = true, webdavError = "Укажите адрес WebDAV в Настройках", webdavEntries = emptyList()) }
+            return
+        }
+        loadWebDav(base)
+    }
+
+    fun closeWebDav() {
+        webdavFolder = ""
+        _state.update { it.copy(webdavBrowsing = false, webdavEntries = emptyList(), webdavError = "", webdavPath = "") }
+    }
+
+    fun enterWebDav(entry: WebDavEntry) {
+        if (entry.directory) {
+            loadWebDav(entry.url)
+        } else if (isWebDavAudio(entry)) {
+            playWebDav(entry)
+        }
+    }
+
+    fun webdavUp() {
+        val base = normalizeWebDav(_state.value.settings.webdavUrl)
+        val current = webdavFolder.trimEnd('/')
+        if (current.isBlank() || current == base) {
+            closeWebDav()
+            return
+        }
+        val parent = current.substringBeforeLast('/')
+        loadWebDav(if (parent.length < base.length) base else parent)
+    }
+
+    private fun loadWebDav(folder: String) {
+        webdavFolder = folder
+        viewModelScope.launch {
+            _state.update {
+                it.copy(webdavBrowsing = true, webdavLoading = true, webdavError = "", webdavPath = folder)
+            }
+            val settings = _state.value.settings
+            val account = WebDavAccount(normalizeWebDav(settings.webdavUrl), settings.webdavUser, settings.webdavPassword)
+            val result = withContext(Dispatchers.IO) { runCatching { webdav.list(account, folder) } }
+            _state.update {
+                result.fold(
+                    onSuccess = { entries -> it.copy(webdavLoading = false, webdavEntries = entries, webdavError = "") },
+                    onFailure = { err -> it.copy(webdavLoading = false, webdavEntries = emptyList(), webdavError = err.message ?: "Ошибка WebDAV") },
+                )
+            }
+        }
+    }
+
+    private fun playWebDav(entry: WebDavEntry) {
+        val player = controller ?: return
+        val audio = _state.value.webdavEntries.filter(::isWebDavAudio)
+        val items = audio.map { item ->
+            MediaItem.Builder()
+                .setMediaId("webdav:${item.name}")
+                .setUri(item.url)
+                .setMediaMetadata(MediaMetadata.Builder().setTitle(item.name).setArtist("WebDAV").build())
+                .build()
+        }
+        val index = audio.indexOfFirst { it.url == entry.url }.coerceAtLeast(0)
+        startQueue(player, items, index)
+    }
+
+    fun saveSettings(next: PlayerSettings) {
+        RemoteConfig.settings = next
+        applyEq(next)
+        viewModelScope.launch { settingsStore.update { next } }
+    }
+
+    fun checkUpdate(manual: Boolean) {
+        if (!manual && _state.value.pendingUpdate != null) return
+        if (updateChecking) return
+        updateChecking = true
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) { runCatching { updates.latestGithub() } }
+            updateChecking = false
+            result.fold(
+                onSuccess = { info ->
+                    if (versionNewer(info.version, BuildConfig.VERSION_NAME)) {
+                        _state.update { it.copy(pendingUpdate = info, updateMessage = "", updateProgress = -1f) }
+                    } else if (manual) {
+                        _state.update { it.copy(updateMessage = "Установлена актуальная версия ${BuildConfig.VERSION_NAME}") }
+                    }
+                },
+                onFailure = { err ->
+                    if (manual) _state.update { it.copy(updateMessage = err.message ?: "Проверка обновления не удалась") }
+                },
+            )
+        }
+    }
+
+    fun dismissUpdate() {
+        if (_state.value.pendingUpdate?.mandatory == true) return
+        _state.update { it.copy(pendingUpdate = null) }
+    }
+
+    fun installUpdate() {
+        val info = _state.value.pendingUpdate ?: return
+        val app = getApplication<Application>()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !app.packageManager.canRequestPackageInstalls()) {
+            val intent = Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES).apply {
+                data = Uri.parse("package:${app.packageName}")
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            app.startActivity(intent)
+            _state.update { it.copy(updateMessage = "Разрешите установку из этого источника и нажмите «Обновить» снова") }
+            return
+        }
+        viewModelScope.launch {
+            _state.update { it.copy(updateBusy = true, updateMessage = "Загрузка…", updateProgress = 0f) }
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    updates.download(info, app.cacheDir) { read, total ->
+                        val progress = if (total > 0) (read.toFloat() / total).coerceIn(0f, 1f) else -1f
+                        val text = if (total > 0) {
+                            "Загрузка ${(progress * 100).toInt()}%"
+                        } else {
+                            "Загрузка ${read / (1024 * 1024)} МБ"
+                        }
+                        _state.update { it.copy(updateProgress = progress, updateMessage = text) }
+                    }
+                }
+            }
+            result.fold(
+                onSuccess = { apk ->
+                    val uri = FileProvider.getUriForFile(app, "${app.packageName}.fileprovider", apk)
+                    val intent = Intent(Intent.ACTION_VIEW).apply {
+                        setDataAndType(uri, "application/vnd.android.package-archive")
+                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    }
+                    app.startActivity(intent)
+                    if (!info.mandatory) _state.update { it.copy(pendingUpdate = null, updateBusy = false, updateProgress = -1f, updateMessage = "") }
+                    else _state.update { it.copy(updateBusy = false, updateProgress = -1f) }
+                },
+                onFailure = { err ->
+                    _state.update { it.copy(updateBusy = false, updateProgress = -1f, updateMessage = err.message ?: "Не удалось скачать обновление") }
+                },
+            )
+        }
+    }
+
+    fun setEqOpen(open: Boolean) {
+        _state.update { it.copy(eqOpen = open) }
+    }
+
+    fun setEqEnabled(enabled: Boolean) {
+        saveSettings(_state.value.settings.copy(eqEnabled = enabled))
+    }
+
+    fun setEqLayout(bands: Int) {
+        val current = _state.value.settings
+        val from = EqLayout.fromBands(current.eqBands)
+        val to = EqLayout.fromBands(bands)
+        val gains = remapGains(from, parseGains(current.eqGains, from), to)
+        saveSettings(current.copy(eqBands = to.bands, eqGains = formatGains(gains)))
+    }
+
+    fun setEqBand(index: Int, gainDb: Float) {
+        val current = _state.value.settings
+        val layout = EqLayout.fromBands(current.eqBands)
+        val gains = parseGains(current.eqGains, layout)
+        if (index !in gains.indices) return
+        gains[index] = gainDb.coerceIn(-12f, 12f)
+        saveSettings(current.copy(eqGains = formatGains(gains), eqEnabled = true))
+    }
+
+    fun setEqPreamp(preampDb: Float) {
+        saveSettings(_state.value.settings.copy(eqPreampDb = preampDb.coerceIn(-12f, 6f), eqEnabled = true))
+    }
+
+    fun applyEqPreset(name: String) {
+        val layout = EqLayout.fromBands(_state.value.settings.eqBands)
+        saveSettings(
+            _state.value.settings.copy(
+                eqEnabled = name != "flat" || _state.value.settings.eqEnabled,
+                eqGains = formatGains(presetGains(name, layout)),
+            ),
+        )
+    }
+
+    private fun applyEq(settings: PlayerSettings) {
+        val layout = EqLayout.fromBands(settings.eqBands)
+        EqualizerHub.apply(settings.eqEnabled, layout, parseGains(settings.eqGains, layout), settings.eqPreampDb)
+    }
+
+    fun openSmb() {
+        val target = parseSmb(_state.value.settings.smbUrl)
+        if (target == null) {
+            _state.update { it.copy(smbBrowsing = true, smbError = "Укажите SMB в Настройках: smb://host/share", smbEntries = emptyList()) }
+            return
+        }
+        smbTarget = target
+        loadSmb(target)
+    }
+
+    fun closeSmb() {
+        smbTarget = null
+        _state.update { it.copy(smbBrowsing = false, smbEntries = emptyList(), smbError = "", smbPath = "") }
+    }
+
+    fun enterSmb(entry: SmbEntry) {
+        val current = smbTarget ?: return
+        if (entry.directory) {
+            val next = current.child(entry.name)
+            smbTarget = next
+            loadSmb(next)
+        } else if (isAudioName(entry.name)) {
+            playSmb(entry)
+        }
+    }
+
+    fun smbUp() {
+        val current = smbTarget ?: return
+        val root = parseSmb(_state.value.settings.smbUrl) ?: return
+        if (current.path == root.path) {
+            closeSmb()
+            return
+        }
+        val parent = current.parent()
+        smbTarget = parent
+        loadSmb(parent)
+    }
+
+    private fun loadSmb(target: SmbTarget) {
+        viewModelScope.launch {
+            _state.update {
+                it.copy(
+                    smbBrowsing = true,
+                    smbLoading = true,
+                    smbError = "",
+                    smbPath = target.uriFor(),
+                )
+            }
+            val result = withContext(Dispatchers.IO) {
+                runCatching { smbSessions.list(target, SmbAccount.from(_state.value.settings)) }
+            }
+            _state.update {
+                result.fold(
+                    onSuccess = { entries -> it.copy(smbLoading = false, smbEntries = entries, smbError = "") },
+                    onFailure = { err -> it.copy(smbLoading = false, smbEntries = emptyList(), smbError = err.message ?: "Ошибка SMB") },
+                )
+            }
+        }
+    }
+
+    private fun playSmb(entry: SmbEntry) {
+        val player = controller ?: return
+        val current = smbTarget ?: return
+        val audio = _state.value.smbEntries.filter { !it.directory && isAudioName(it.name) }
+        val items = audio.map { item ->
+            MediaItem.Builder()
+                .setMediaId("smb:${item.name}")
+                .setUri(current.uriFor(item.name))
+                .setMediaMetadata(MediaMetadata.Builder().setTitle(item.name).setArtist(current.host).build())
+                .build()
+        }
+        val index = audio.indexOfFirst { it.name == entry.name }.coerceAtLeast(0)
+        startQueue(player, items, index)
+    }
+
+    fun setPlayPanel(open: Boolean) {
+        _state.update { it.copy(playPanelOpen = open) }
+    }
+
+    fun setPlayMode(mode: String) {
+        saveSettings(_state.value.settings.copy(playMode = PlayMode.from(mode).id))
+    }
+
+    private fun startQueue(player: Player, items: List<MediaItem>, index: Int) {
+        player.setMediaItems(items, index, 0)
+        player.applyPlayMode(PlayMode.from(_state.value.settings.playMode))
+        player.prepare()
+        player.play()
+    }
+
+    private fun applyPlayMode(id: String) {
+        controller?.applyPlayMode(PlayMode.from(id))
+    }
+
+    private fun connect() {
+        val app = getApplication<Application>()
+        val token = SessionToken(app, ComponentName(app, PlaybackService::class.java))
+        val future = MediaController.Builder(app, token).buildAsync()
+        future.addListener(
+            {
+                val media = future.get()
+                controller = media
+                media.addListener(listener)
+                media.applyPlayMode(PlayMode.from(_state.value.settings.playMode))
+                publishNow(media)
+            },
+            MoreExecutors.directExecutor(),
+        )
+    }
+
+    private fun publishNow(player: Player) {
+        val meta = player.mediaMetadata
+        _state.update {
+            it.copy(
+                now = NowPlaying(
+                    title = meta.title?.toString().orEmpty(),
+                    artist = meta.artist?.toString().orEmpty(),
+                    playing = player.isPlaying,
+                    positionMs = player.currentPosition.coerceAtLeast(0),
+                    durationMs = player.duration.coerceAtLeast(0),
+                    sourceLabel = player.currentMediaItem?.mediaId?.substringBefore(':').orEmpty(),
+                ),
+            )
+        }
+    }
+
+    override fun onCleared() {
+        controller?.removeListener(listener)
+        controller?.release()
+        controller = null
+        smbSessions.close()
+        super.onCleared()
+    }
+}
+
+private fun Track.toMediaItem(source: String): MediaItem =
+    MediaItem.Builder()
+        .setMediaId("$source:$id")
+        .setUri(uri)
+        .setMediaMetadata(
+            MediaMetadata.Builder()
+                .setTitle(title)
+                .setArtist(artist)
+                .setAlbumTitle(album)
+                .build(),
+        )
+        .build()

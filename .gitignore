@@ -1,0 +1,40 @@
+.cursor/
+.cursorignore
+.idea/
+.vscode/
+*.iml
+.DS_Store
+Thumbs.db
+
+# Сборки
+/build/
+/out/
+/.gradle/
+/android/.gradle/
+/android/.kotlin/
+/android/app/build/
+/android/build/
+/android/local.properties
+/desktop/build/
+*.apk
+*.aab
+*.exe
+*.msi
+*.dmg
+*.app
+
+# Секреты и локальные настройки
+*.local
+.env
+.env.*
+secrets.json
+keystore.properties
+*.jks
+*.keystore
+local.properties
+config.local.*
+
+# Кэш и индексы плеера
+/cache/
+*.sqlite-journal
+*.log
