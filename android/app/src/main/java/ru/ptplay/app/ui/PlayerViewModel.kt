@@ -27,8 +27,10 @@ import ru.ptplay.app.eq.formatGains
 import ru.ptplay.app.eq.parseGains
 import ru.ptplay.app.eq.presetGains
 import ru.ptplay.app.eq.remapGains
+import ru.ptplay.app.library.LocalFolderLibrary
 import ru.ptplay.app.library.MediaStoreLibrary
 import ru.ptplay.app.library.Track
+import ru.ptplay.app.library.localFolderList
 import ru.ptplay.app.playback.PlayOrder
 import ru.ptplay.app.playback.PlayRepeat
 import ru.ptplay.app.playback.PlayScope
@@ -59,10 +61,10 @@ import ru.ptplay.app.webdav.isWebDavAudio
 import ru.ptplay.app.webdav.normalizeWebDav
 
 enum class HomeMode(val title: String, val subtitle: String) {
-    Local("Локальная", "файлы на устройстве"),
-    Network("Сеть", "WebDAV · SMB · NFS"),
-    Discover("Обзор", "топы · рекомендации · поток"),
-    Settings("Настройки", "серверы и тракт"),
+    Local("Локальная библиотека", "файлы на устройстве"),
+    Network("Сетевые библиотеки", "WebDAV · SMB · NFS"),
+    Discover("Онлайн сервисы", "топы · рекомендации · поток"),
+    Settings("Настройки", "библиотеки и серверы"),
 }
 
 data class NowPlaying(
@@ -110,6 +112,8 @@ data class PlayerUiState(
 
 class PlayerViewModel(app: Application) : AndroidViewModel(app) {
     private val library = MediaStoreLibrary(app)
+    private val folderLibrary = LocalFolderLibrary(app)
+    private var loadedFolders: String? = null
     private val settingsStore = SettingsStore(app)
     private val smbSessions = SmbSessions()
     private val webdav = WebDavClient()
@@ -153,6 +157,10 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
                     loadCatalog()
                 }
                 applyPlayMode(settings)
+                if (loadedFolders != settings.localFolders) {
+                    loadedFolders = settings.localFolders
+                    refreshLibrary()
+                }
                 if (checkedFeed.isBlank()) {
                     checkedFeed = "github"
                     checkUpdate(manual = false)
@@ -174,17 +182,35 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
 
     fun onPermission(granted: Boolean) {
         _state.update { it.copy(permissionNeeded = !granted) }
-        if (granted) refreshLibrary()
+        if (granted || localFolderList(_state.value.settings.localFolders).isNotEmpty()) refreshLibrary()
+    }
+
+    fun addLocalFolder(uri: Uri) {
+        val app = getApplication<Application>()
+        runCatching {
+            app.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        val folders = localFolderList(_state.value.settings.localFolders)
+        if (uri.toString() in folders) return
+        saveSettings(_state.value.settings.copy(localFolders = (folders + uri.toString()).joinToString("\n")))
+    }
+
+    fun removeLocalFolder(uri: String) {
+        val folders = localFolderList(_state.value.settings.localFolders).filterNot { it == uri }
+        saveSettings(_state.value.settings.copy(localFolders = folders.joinToString("\n")))
     }
 
     fun refreshLibrary() {
         viewModelScope.launch {
-            val tracks = withContext(Dispatchers.IO) { library.loadTracks() }
+            val folders = localFolderList(_state.value.settings.localFolders)
+            val tracks = withContext(Dispatchers.IO) {
+                if (folders.isNotEmpty()) folderLibrary.loadTracks(folders) else library.loadTracks()
+            }
             _state.update { current ->
                 current.copy(
                     tracks = tracks,
                     libraryReady = true,
-                    permissionNeeded = false,
+                    permissionNeeded = folders.isEmpty() && current.permissionNeeded,
                     catalog = current.catalog.map { item ->
                         item.copy(localTrackId = matchLocal(item.title, item.artist, tracks))
                     },

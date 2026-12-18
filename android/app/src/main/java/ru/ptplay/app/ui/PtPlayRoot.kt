@@ -161,7 +161,7 @@ private fun Header(mode: HomeMode, page: Int, pages: Int) {
     ) {
         Text("ptplay", color = Gold, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, letterSpacing = 2.sp)
         Spacer(Modifier.height(6.dp))
-        Text(mode.title, color = MaterialTheme.colorScheme.onBackground, fontSize = 32.sp, fontWeight = FontWeight.Bold)
+        Text(mode.title, color = MaterialTheme.colorScheme.onBackground, fontSize = 28.sp, fontWeight = FontWeight.Bold)
         Text(mode.subtitle, color = Mute, fontSize = 14.sp)
         Spacer(Modifier.height(14.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(7.dp), verticalAlignment = Alignment.CenterVertically) {

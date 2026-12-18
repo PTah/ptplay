@@ -43,6 +43,7 @@ data class PlayerSettings(
     val playOrder: String = "order",
     val playScope: String = "tree",
     val playRepeat: String = "all",
+    val localFolders: String = "",
 )
 
 class SettingsStore(private val context: Context) {
@@ -78,6 +79,7 @@ class SettingsStore(private val context: Context) {
             playOrder = prefs[PLAY_ORDER] ?: migratedOrder(prefs[PLAY_MODE]),
             playScope = prefs[PLAY_SCOPE] ?: migratedScope(prefs[PLAY_MODE]),
             playRepeat = prefs[PLAY_REPEAT] ?: migratedRepeat(prefs[PLAY_MODE]),
+            localFolders = prefs[LOCAL_FOLDERS].orEmpty(),
         )
     }
 
@@ -114,6 +116,7 @@ class SettingsStore(private val context: Context) {
                 playOrder = prefs[PLAY_ORDER] ?: migratedOrder(prefs[PLAY_MODE]),
                 playScope = prefs[PLAY_SCOPE] ?: migratedScope(prefs[PLAY_MODE]),
                 playRepeat = prefs[PLAY_REPEAT] ?: migratedRepeat(prefs[PLAY_MODE]),
+                localFolders = prefs[LOCAL_FOLDERS].orEmpty(),
             )
             val next = transform(current)
             prefs[INDEXER_URL] = next.indexerUrl
@@ -146,6 +149,7 @@ class SettingsStore(private val context: Context) {
             prefs[PLAY_ORDER] = next.playOrder
             prefs[PLAY_SCOPE] = next.playScope
             prefs[PLAY_REPEAT] = next.playRepeat
+            prefs[LOCAL_FOLDERS] = next.localFolders
         }
     }
 
@@ -191,5 +195,6 @@ class SettingsStore(private val context: Context) {
         val PLAY_ORDER = stringPreferencesKey("play_order")
         val PLAY_SCOPE = stringPreferencesKey("play_scope")
         val PLAY_REPEAT = stringPreferencesKey("play_repeat")
+        val LOCAL_FOLDERS = stringPreferencesKey("local_folders")
     }
 }

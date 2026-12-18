@@ -38,7 +38,7 @@ import ru.ptplay.app.ui.theme.Panel
 @Composable
 fun LocalLibraryPage(state: PlayerUiState, vm: PlayerViewModel) {
     when {
-        state.permissionNeeded -> EmptyState(
+        state.permissionNeeded && state.settings.localFolders.isBlank() -> EmptyState(
             title = "Нужен доступ к музыке",
             text = "Разрешите чтение аудио, чтобы собрать локальную библиотеку.",
             action = "Запросить снова",
@@ -47,7 +47,7 @@ fun LocalLibraryPage(state: PlayerUiState, vm: PlayerViewModel) {
         !state.libraryReady -> EmptyState("Сканирую устройство", "Читаю MediaStore в фоне.", null, null)
         state.tracks.isEmpty() -> EmptyState(
             title = "Пока пусто",
-            text = "На устройстве нет музыкальных файлов. Положите FLAC или MP3 и обновите список.",
+            text = "В выбранных папках нет музыки. Добавьте папку в Настройках или положите FLAC и MP3.",
             action = "Обновить",
             onAction = vm::refreshLibrary,
         )

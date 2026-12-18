@@ -1,5 +1,8 @@
 package ru.ptplay.app.ui.pages
 
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -22,12 +25,15 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
+import ru.ptplay.app.library.LocalFolderLibrary
+import ru.ptplay.app.library.localFolderList
 import ru.ptplay.app.settings.PlayerSettings
 import ru.ptplay.app.ui.PlayerUiState
 import ru.ptplay.app.ui.PlayerViewModel
@@ -58,6 +64,12 @@ fun SettingsPage(state: PlayerUiState, vm: PlayerViewModel) {
         draft = next
     }
 
+    val context = LocalContext.current
+    val folderPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+        if (uri != null) vm.addLocalFolder(uri)
+    }
+    val folders = localFolderList(state.settings.localFolders)
+
     Column(
         Modifier
             .fillMaxSize()
@@ -65,6 +77,30 @@ fun SettingsPage(state: PlayerUiState, vm: PlayerViewModel) {
             .padding(horizontal = 16.dp, vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
+        Block("Библиотеки", "Локальные папки устройства и сетевые источники.")
+        Section("Локальные библиотеки", "Укажите папки на телефоне, где лежит музыка. Если папки не выбраны, плеер читает всю музыку устройства.")
+        if (folders.isEmpty()) {
+            Text("Папки не выбраны: читается вся музыка устройства.", color = Mute, fontSize = 13.sp)
+        }
+        folders.forEach { uri ->
+            val label = remember(uri) { LocalFolderLibrary(context).folderLabel(Uri.parse(uri)) }
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text(label, color = androidx.compose.ui.graphics.Color.White, modifier = Modifier.weight(1f))
+                Text(
+                    "Убрать",
+                    color = Gold,
+                    modifier = Modifier.clickable { vm.removeLocalFolder(uri) }.padding(8.dp),
+                )
+            }
+        }
+        Text(
+            "Добавить папку",
+            color = Gold,
+            fontWeight = FontWeight.SemiBold,
+            modifier = Modifier.clickable { folderPicker.launch(null) }.padding(vertical = 6.dp),
+        )
+
+        Section("Сетевые библиотеки", "SMB, NFS, WebDAV, торрент, каталоги и обновления.")
         Section("SMB", "Адрес шары и учётная запись. Пустой пользователь — гостевой вход. Домен можно не заполнять.")
         Field("Адрес SMB", draft.smbUrl, hint = "smb://10.0.0.1/Music") { edit(draft.copy(smbUrl = it)) }
         Field("Пользователь SMB", draft.smbUser) { edit(draft.copy(smbUser = it)) }
@@ -86,6 +122,7 @@ fun SettingsPage(state: PlayerUiState, vm: PlayerViewModel) {
             "Нужен OAuth-токен, не пароль аккаунта. Токен открывает чарт, рекомендации и плейлисты как список названий. Аудио из Яндекса плеер не качает.",
         )
         Field("Токен Яндекс Музыки", draft.yandexToken, password = true) { edit(draft.copy(yandexToken = it)) }
+        Text("Apple Music и Spotify пока без входа: каталоги ещё не подключены.", color = Mute, fontSize = 13.sp)
 
         Section(
             "Торрент-сервер",
@@ -123,9 +160,15 @@ fun SettingsPage(state: PlayerUiState, vm: PlayerViewModel) {
             Text(state.updateMessage, color = Mute, fontSize = 13.sp)
         }
         Spacer(Modifier.height(8.dp))
-        Text("После сохранения откройте режим Сеть и нажмите SMB или WebDAV.", color = Mute, fontSize = 13.sp)
+        Text("После сохранения откройте «Сетевые библиотеки» и нажмите SMB или WebDAV.", color = Mute, fontSize = 13.sp)
         Spacer(Modifier.height(16.dp))
     }
+}
+
+@Composable
+private fun Block(title: String, hint: String) {
+    Text(title, color = Gold, fontWeight = FontWeight.Bold, fontSize = 22.sp)
+    Text(hint, color = Mute, fontSize = 13.sp)
 }
 
 @Composable

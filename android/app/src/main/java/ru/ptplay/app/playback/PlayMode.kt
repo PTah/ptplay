@@ -15,7 +15,7 @@ enum class PlayOrder(val id: String, val title: String) {
 }
 
 enum class PlayScope(val id: String, val title: String) {
-    All("all", "Все файлы во всех папках"),
+    All("all", "Все папки и все файлы"),
     Folder("folder", "Только эта папка"),
     Tree("tree", "Эта папка и подпапки"),
     ;
