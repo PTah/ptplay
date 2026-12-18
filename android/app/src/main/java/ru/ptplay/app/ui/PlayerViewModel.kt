@@ -6,6 +6,7 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
+import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
@@ -53,6 +54,7 @@ import android.net.Uri
 import android.os.Build
 import android.provider.Settings
 import androidx.core.content.FileProvider
+import ru.ptplay.app.AppLog
 import ru.ptplay.app.BuildConfig
 import ru.ptplay.app.webdav.WebDavAccount
 import ru.ptplay.app.webdav.WebDavClient
@@ -101,6 +103,8 @@ data class PlayerUiState(
     val catalog: List<CatalogTrack> = emptyList(),
     val catalogLoading: Boolean = false,
     val catalogError: String = "",
+    val playError: String = "",
+    val folderPlayBusy: Boolean = false,
     val eqOpen: Boolean = false,
     val playPanelOpen: Boolean = false,
     val nowOpen: Boolean = false,
@@ -133,10 +137,18 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
     private var allItems: List<MediaItem> = emptyList()
     private var shareQueueReady = false
     private var artLoading: String = ""
+    private var pendingLocal: Track? = null
 
     private val listener = object : Player.Listener {
         override fun onEvents(player: Player, events: Player.Events) {
             publishNow(player)
+        }
+
+        override fun onPlayerError(error: PlaybackException) {
+            val item = controller?.currentMediaItem
+            val message = error.message ?: "Не удалось открыть файл"
+            AppLog.e("play error id=${item?.mediaId} uri=${item?.localConfiguration?.uri} $message", error)
+            _state.update { it.copy(playError = message) }
         }
     }
 
@@ -145,14 +157,7 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
             settingsStore.flow.collect { settings ->
                 RemoteConfig.settings = settings
                 applyEq(settings)
-                _state.update { current ->
-                    current.copy(
-                        settings = settings,
-                        catalog = current.catalog.map { item ->
-                            item.copy(localTrackId = matchLocal(item.title, item.artist, current.tracks))
-                        },
-                    )
-                }
+                _state.update { it.copy(settings = settings) }
                 if (settings.yandexToken.isNotBlank() && settings.yandexToken != loadedToken) {
                     loadCatalog()
                 }
@@ -220,7 +225,15 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun playLocal(track: Track) {
-        val player = controller ?: return
+        val player = controller
+        if (player == null) {
+            pendingLocal = track
+            AppLog.i("play local queued, player is not ready: ${track.title}")
+            _state.update { it.copy(playError = "Плеер ещё запускается, повторю само") }
+            return
+        }
+        AppLog.i("play local title=${track.title} artist=${track.artist} uri=${track.uri}")
+        _state.update { it.copy(playError = "") }
         val tracks = _state.value.tracks
         val folder = parentPath(track.location)
         folderItems = tracks.filter { parentPath(it.location) == folder }.map { it.toMediaItem("local") }
@@ -278,6 +291,60 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
                     },
                 )
             }
+        }
+    }
+
+    fun playSmbFolder(name: String? = null) {
+        val current = smbTarget ?: return
+        val folder = if (name.isNullOrBlank()) current else current.child(name)
+        val account = SmbAccount.from(_state.value.settings)
+        playRemoteFolder(
+            label = folder.uriFor(),
+            load = { smbSessions.collectAudio(folder, account, recursive = true).map { it.toMediaItem(folder.host) } },
+        )
+    }
+
+    fun playWebDavFolder(url: String? = null) {
+        val folder = url?.ifBlank { null } ?: webdavFolder
+        if (folder.isBlank()) return
+        val settings = _state.value.settings
+        val account = WebDavAccount(normalizeWebDav(settings.webdavUrl), settings.webdavUser, settings.webdavPassword)
+        playRemoteFolder(
+            label = folder,
+            load = { webdav.collectAudio(account, folder, recursive = true).map { it.toMediaItem() } },
+        )
+    }
+
+    private fun playRemoteFolder(label: String, load: () -> List<MediaItem>) {
+        viewModelScope.launch {
+            _state.update { it.copy(folderPlayBusy = true, playError = "") }
+            AppLog.i("play folder $label")
+            val items = withContext(Dispatchers.IO) { runCatching(load) }
+            val player = controller
+            items.fold(
+                onSuccess = { queue ->
+                    if (queue.isEmpty()) {
+                        AppLog.i("play folder empty $label")
+                        _state.update { it.copy(folderPlayBusy = false, playError = "В этой папке нет аудиофайлов") }
+                        return@launch
+                    }
+                    if (player == null) {
+                        AppLog.e("play folder skipped, player is not ready")
+                        _state.update { it.copy(folderPlayBusy = false, playError = "Плеер ещё запускается") }
+                        return@launch
+                    }
+                    folderItems = queue
+                    treeItems = queue
+                    allItems = queue
+                    shareQueueReady = true
+                    startQueue(player, queue, 0)
+                    _state.update { it.copy(folderPlayBusy = false) }
+                },
+                onFailure = { err ->
+                    AppLog.e("play folder failed $label", err)
+                    _state.update { it.copy(folderPlayBusy = false, playError = err.message ?: "Не удалось открыть папку") }
+                },
+            )
         }
     }
 
@@ -659,7 +726,12 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private fun startQueue(player: Player, items: List<MediaItem>, index: Int) {
-        if (items.isEmpty()) return
+        if (items.isEmpty()) {
+            AppLog.e("play queue is empty")
+            _state.update { it.copy(playError = "Очередь пустая") }
+            return
+        }
+        AppLog.i("play queue size=${items.size} index=$index id=${items.getOrNull(index)?.mediaId}")
         player.setMediaItems(items, index.coerceIn(0, items.lastIndex), 0)
         applyPlayMode(_state.value.settings, player)
         player.prepare()
@@ -679,6 +751,10 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
                 val media = future.get()
                 controller = media
                 media.addListener(listener)
+                pendingLocal?.let { track ->
+                    pendingLocal = null
+                    playLocal(track)
+                }
                 media.applyPlayMode(
                     PlayOrder.from(_state.value.settings.playOrder),
                     PlayRepeat.from(_state.value.settings.playRepeat),
@@ -723,7 +799,7 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
 
     private fun realArtist(meta: MediaMetadata, item: MediaItem?): String? {
         val artist = meta.artist?.toString()?.trim().orEmpty()
-        if (artist.isBlank() || artist == "WebDAV") return null
+        if (artist.isBlank() || artist == "WebDAV" || artist.equals("<unknown>", ignoreCase = true)) return null
         val host = item?.localConfiguration?.uri?.host.orEmpty()
         if (host.isNotBlank() && artist.equals(host, ignoreCase = true)) return null
         return artist

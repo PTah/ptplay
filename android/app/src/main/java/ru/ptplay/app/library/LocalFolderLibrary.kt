@@ -80,7 +80,7 @@ class LocalFolderLibrary(private val context: Context) {
         return Track(
             id = uri.toString().hashCode().toLong() and 0x7fffffff,
             title = meta.title?.ifBlank { null } ?: name.substringBeforeLast('.').ifBlank { name },
-            artist = meta.artist?.ifBlank { null } ?: "Неизвестный исполнитель",
+            artist = visibleArtist(meta.artist),
             album = meta.album.orEmpty(),
             year = meta.year,
             albumId = 0L,

@@ -14,3 +14,12 @@ data class Track(
     val uri: Uri,
     val mime: String?,
 )
+
+fun visibleArtist(raw: String?): String {
+    val value = raw?.trim().orEmpty()
+    return if (value.isBlank() || value.equals("<unknown>", ignoreCase = true) || value.equals("unknown", ignoreCase = true)) {
+        "Неизвестный исполнитель"
+    } else {
+        value
+    }
+}

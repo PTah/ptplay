@@ -64,7 +64,7 @@ class MediaStoreLibrary(private val context: Context) {
                 tracks += Track(
                     id = id,
                     title = cursor.getString(titleCol) ?: "Без названия",
-                    artist = cursor.getString(artistCol) ?: "Неизвестный исполнитель",
+                    artist = visibleArtist(cursor.getString(artistCol)),
                     album = cursor.getString(albumCol) ?: "",
                     year = cursor.getInt(yearCol),
                     albumId = cursor.getLong(albumIdCol),

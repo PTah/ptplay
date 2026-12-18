@@ -42,12 +42,21 @@ fun NetworkLibraryPage(state: PlayerUiState, vm: PlayerViewModel) {
         RemoteBrowser(
             path = state.smbPath,
             loading = state.smbLoading,
-            error = state.smbError,
+            error = state.smbError.ifBlank { state.playError },
+            busy = state.folderPlayBusy,
             onBack = vm::smbUp,
+            onPlayFolder = { vm.playSmbFolder() },
         ) {
             items(state.smbEntries, key = { it.name }) { entry ->
                 val playing = !entry.directory && state.now.mediaId == state.smbPath.trimEnd('/') + "/" + entry.name
-                RemoteRow(entry.name, entry.directory, entry.size, entry.directory || isAudioName(entry.name), playing) {
+                RemoteRow(
+                    name = entry.name,
+                    directory = entry.directory,
+                    size = entry.size,
+                    playable = entry.directory || isAudioName(entry.name),
+                    playing = playing,
+                    onPlayFolder = if (entry.directory) ({ vm.playSmbFolder(entry.name) }) else null,
+                ) {
                     vm.enterSmb(entry)
                 }
             }
@@ -58,11 +67,20 @@ fun NetworkLibraryPage(state: PlayerUiState, vm: PlayerViewModel) {
         RemoteBrowser(
             path = state.webdavPath,
             loading = state.webdavLoading,
-            error = state.webdavError,
+            error = state.webdavError.ifBlank { state.playError },
+            busy = state.folderPlayBusy,
             onBack = vm::webdavUp,
+            onPlayFolder = { vm.playWebDavFolder() },
         ) {
             items(state.webdavEntries, key = { it.url }) { entry ->
-                RemoteRow(entry.name, entry.directory, entry.size, entry.directory || isWebDavAudio(entry), state.now.mediaId == entry.url) {
+                RemoteRow(
+                    name = entry.name,
+                    directory = entry.directory,
+                    size = entry.size,
+                    playable = entry.directory || isWebDavAudio(entry),
+                    playing = state.now.mediaId == entry.url,
+                    onPlayFolder = if (entry.directory) ({ vm.playWebDavFolder(entry.url) }) else null,
+                ) {
                     vm.enterWebDav(entry)
                 }
             }
@@ -92,7 +110,9 @@ private fun RemoteBrowser(
     path: String,
     loading: Boolean,
     error: String,
+    busy: Boolean,
     onBack: () -> Unit,
+    onPlayFolder: () -> Unit,
     content: androidx.compose.foundation.lazy.LazyListScope.() -> Unit,
 ) {
     Column(Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 8.dp)) {
@@ -100,19 +120,38 @@ private fun RemoteBrowser(
             Button(onClick = onBack, colors = ButtonDefaults.buttonColors(containerColor = Gold, contentColor = Ink)) {
                 Text("Назад")
             }
+            Button(
+                onClick = onPlayFolder,
+                enabled = !busy && !loading,
+                colors = ButtonDefaults.buttonColors(containerColor = Gold, contentColor = Ink),
+            ) {
+                Text(if (busy) "Собираю…" else "Играть папку")
+            }
             Text(path, color = Mute, fontSize = 12.sp, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
         }
         Spacer(Modifier.height(10.dp))
         when {
             loading -> Text("Читаю шару…", color = Mute)
-            error.isNotBlank() -> Text(error, color = Gold)
-            else -> LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp), content = content)
+            else -> {
+                if (error.isNotBlank()) {
+                    Text(error, color = Gold, modifier = Modifier.padding(bottom = 8.dp))
+                }
+                LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp), content = content)
+            }
         }
     }
 }
 
 @Composable
-private fun RemoteRow(name: String, directory: Boolean, size: Long, playable: Boolean, playing: Boolean = false, onClick: () -> Unit) {
+private fun RemoteRow(
+    name: String,
+    directory: Boolean,
+    size: Long,
+    playable: Boolean,
+    playing: Boolean = false,
+    onPlayFolder: (() -> Unit)? = null,
+    onClick: () -> Unit,
+) {
     Row(
         Modifier
             .fillMaxWidth()
@@ -126,6 +165,16 @@ private fun RemoteRow(name: String, directory: Boolean, size: Long, playable: Bo
         Column(Modifier.weight(1f)) {
             Text(name, color = if (playing) Gold else if (playable) Color.White else Mute, maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.SemiBold)
             Text(if (directory) "папка" else formatSize(size), color = Mute, fontSize = 12.sp)
+        }
+        if (onPlayFolder != null) {
+            Text(
+                "▶",
+                color = Gold,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier
+                    .clickable(onClick = onPlayFolder)
+                    .padding(horizontal = 10.dp, vertical = 6.dp),
+            )
         }
     }
 }

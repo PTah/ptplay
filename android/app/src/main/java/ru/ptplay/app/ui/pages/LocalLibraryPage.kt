@@ -51,7 +51,11 @@ fun LocalLibraryPage(state: PlayerUiState, vm: PlayerViewModel) {
             action = "Обновить",
             onAction = vm::refreshLibrary,
         )
-        else -> LazyColumn(
+        else -> Column(Modifier.fillMaxSize()) {
+            if (state.playError.isNotBlank()) {
+                Text(state.playError, color = Gold, fontSize = 13.sp, modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp))
+            }
+            LazyColumn(
             Modifier.fillMaxSize(),
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -63,6 +67,7 @@ fun LocalLibraryPage(state: PlayerUiState, vm: PlayerViewModel) {
                 TrackRow(track, playing = state.now.mediaId == "local:${track.id}") { vm.playLocal(track) }
             }
             item { Spacer(Modifier.height(12.dp)) }
+            }
         }
     }
 }
