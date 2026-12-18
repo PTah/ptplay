@@ -60,16 +60,17 @@ fun PtPlayRoot(vm: PlayerViewModel = viewModel()) {
     } else {
         Manifest.permission.READ_EXTERNAL_STORAGE
     }
-    val launcher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
-        vm.onPermission(it)
+    val launcher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { result ->
+        vm.onPermission(result[permission] == true)
     }
-    val notify = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
 
     LaunchedEffect(Unit) {
-        launcher.launch(permission)
-        if (Build.VERSION.SDK_INT >= 33) {
-            notify.launch(Manifest.permission.POST_NOTIFICATIONS)
+        val asked = buildList {
+            add(permission)
+            if (Build.VERSION.SDK_INT <= 28) add(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+            if (Build.VERSION.SDK_INT >= 33) add(Manifest.permission.POST_NOTIFICATIONS)
         }
+        launcher.launch(asked.toTypedArray())
     }
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner) {

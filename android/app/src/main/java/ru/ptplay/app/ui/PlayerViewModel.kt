@@ -30,7 +30,10 @@ import ru.ptplay.app.eq.presetGains
 import ru.ptplay.app.eq.remapGains
 import ru.ptplay.app.library.LocalFolderLibrary
 import ru.ptplay.app.library.MediaStoreLibrary
+import ru.ptplay.app.library.SavableTrack
 import ru.ptplay.app.library.Track
+import ru.ptplay.app.library.TrackSaver
+import ru.ptplay.app.library.safeTrackFileName
 import ru.ptplay.app.library.localFolderList
 import ru.ptplay.app.playback.PlayOrder
 import ru.ptplay.app.playback.PlayRepeat
@@ -46,6 +49,7 @@ import ru.ptplay.app.smb.SmbSessions
 import ru.ptplay.app.smb.SmbTarget
 import ru.ptplay.app.smb.isAudioName
 import ru.ptplay.app.smb.parseSmb
+import ru.ptplay.app.torrent.RemoteResolver
 import ru.ptplay.app.update.UpdateClient
 import ru.ptplay.app.update.UpdateInfo
 import ru.ptplay.app.update.versionNewer
@@ -104,6 +108,12 @@ data class PlayerUiState(
     val catalogLoading: Boolean = false,
     val catalogError: String = "",
     val playError: String = "",
+    val resolveBusy: Boolean = false,
+    val resolveId: String = "",
+    val canSave: Boolean = false,
+    val saveBusy: Boolean = false,
+    val saveMessage: String = "",
+    val saveCatalogId: String = "",
     val folderPlayBusy: Boolean = false,
     val eqOpen: Boolean = false,
     val playPanelOpen: Boolean = false,
@@ -117,11 +127,13 @@ data class PlayerUiState(
 class PlayerViewModel(app: Application) : AndroidViewModel(app) {
     private val library = MediaStoreLibrary(app)
     private val folderLibrary = LocalFolderLibrary(app)
+    private val trackSaver = TrackSaver(app)
     private var loadedFolders: String? = null
     private val settingsStore = SettingsStore(app)
     private val smbSessions = SmbSessions()
     private val webdav = WebDavClient()
     private val yandex = YandexCatalog()
+    private val remote = RemoteResolver()
     private val updates = UpdateClient()
     private var checkedFeed: String = ""
     private var updateChecking = false
@@ -138,6 +150,11 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
     private var shareQueueReady = false
     private var artLoading: String = ""
     private var pendingLocal: Track? = null
+    private var catalogMode = false
+    private var catalogIndex = -1
+    private var resolveJob = 0
+    private var savable: SavableTrack? = null
+    private val savedCatalogIds = HashSet<String>()
 
     private val listener = object : Player.Listener {
         override fun onEvents(player: Player, events: Player.Events) {
@@ -149,6 +166,12 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
             val message = error.message ?: "Не удалось открыть файл"
             AppLog.e("play error id=${item?.mediaId} uri=${item?.localConfiguration?.uri} $message", error)
             _state.update { it.copy(playError = message) }
+        }
+
+        override fun onPlaybackStateChanged(playbackState: Int) {
+            if (playbackState == Player.STATE_ENDED && catalogMode) {
+                playCatalogIndex(catalogIndex + 1)
+            }
         }
     }
 
@@ -193,7 +216,10 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
     fun addLocalFolder(uri: Uri) {
         val app = getApplication<Application>()
         runCatching {
-            app.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            app.contentResolver.takePersistableUriPermission(
+                uri,
+                Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
+            )
         }
         val folders = localFolderList(_state.value.settings.localFolders)
         if (uri.toString() in folders) return
@@ -240,6 +266,10 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
         treeItems = tracks.filter { inTree(it.location, folder) }.map { it.toMediaItem("local") }
         allItems = tracks.map { it.toMediaItem("local") }
         shareQueueReady = true
+        catalogMode = false
+        catalogIndex = -1
+        savable = null
+        _state.update { it.copy(canSave = false, saveMessage = "", saveCatalogId = "") }
         val queue = activeQueue()
         val index = queue.indexOfFirst { it.mediaId == "local:${track.id}" }.coerceAtLeast(0)
         startQueue(player, queue.ifEmpty { folderItems }, index)
@@ -251,10 +281,18 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun skipNext() {
+        if (catalogMode) {
+            playCatalogIndex(catalogIndex + 1)
+            return
+        }
         controller?.seekToNextMediaItem()
     }
 
     fun skipPrev() {
+        if (catalogMode) {
+            playCatalogIndex(catalogIndex - 1)
+            return
+        }
         controller?.seekToPreviousMediaItem()
     }
 
@@ -333,6 +371,9 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
                         _state.update { it.copy(folderPlayBusy = false, playError = "Плеер ещё запускается") }
                         return@launch
                     }
+                    catalogMode = false
+                    savable = null
+                    _state.update { it.copy(canSave = false, saveMessage = "", saveCatalogId = "") }
                     folderItems = queue
                     treeItems = queue
                     allItems = queue
@@ -349,9 +390,117 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun playCatalog(item: CatalogTrack) {
-        val localId = item.localTrackId ?: return
-        val track = _state.value.tracks.firstOrNull { it.id == localId } ?: return
-        playLocal(track)
+        val index = _state.value.catalog.indexOfFirst { it.id == item.id }
+        playCatalogIndex(if (index >= 0) index else 0, item)
+    }
+
+    private fun playCatalogIndex(index: Int, fallback: CatalogTrack? = null) {
+        val catalog = _state.value.catalog
+        val item = catalog.getOrNull(index) ?: fallback ?: return
+        val player = controller
+        if (player == null) {
+            _state.update { it.copy(playError = "Плеер ещё запускается") }
+            return
+        }
+        val localId = item.localTrackId
+        if (localId != null) {
+            val track = _state.value.tracks.firstOrNull { it.id == localId }
+            if (track != null) {
+                catalogMode = true
+                catalogIndex = catalog.indexOfFirst { it.id == item.id }.coerceAtLeast(index)
+                shareQueueReady = true
+                savable = null
+                folderItems = listOf(track.toMediaItem("local"))
+                treeItems = folderItems
+                allItems = folderItems
+                _state.update { it.copy(playError = "", resolveBusy = false, resolveId = "", canSave = false, saveMessage = "", saveCatalogId = "") }
+                startQueue(player, folderItems, 0)
+                return
+            }
+        }
+        val settings = _state.value.settings
+        if (!settings.allowRemoteResolve || settings.indexerUrl.isBlank() || settings.streamUrl.isBlank()) {
+            _state.update { it.copy(playError = "Нет файла. Включите поиск вне библиотеки и задайте Jackett с TorrServer.") }
+            return
+        }
+        val job = ++resolveJob
+        catalogMode = true
+        catalogIndex = catalog.indexOfFirst { it.id == item.id }.coerceAtLeast(index)
+        savable = null
+        _state.update { it.copy(resolveBusy = true, resolveId = item.id, playError = "", canSave = false, saveMessage = "", saveCatalogId = "") }
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) { runCatching { remote.resolve(settings, item) } }
+            if (job != resolveJob) return@launch
+            result.onSuccess { stream ->
+                val media = MediaItem.Builder()
+                    .setMediaId("torrent:${stream.hash}:${stream.file.id}")
+                    .setUri(stream.url)
+                    .setMediaMetadata(
+                        MediaMetadata.Builder()
+                            .setTitle(item.title)
+                            .setArtist(item.artist)
+                            .setAlbumTitle(item.album)
+                            .build(),
+                    )
+                    .build()
+                shareQueueReady = true
+                savable = SavableTrack(
+                    catalogId = item.id,
+                    title = item.title,
+                    artist = item.artist,
+                    album = item.album,
+                    streamUrl = stream.url,
+                    fileName = safeTrackFileName(item.artist, item.title, stream.file.path),
+                )
+                folderItems = listOf(media)
+                treeItems = folderItems
+                allItems = folderItems
+                _state.update {
+                    it.copy(
+                        resolveBusy = false,
+                        resolveId = "",
+                        playError = "",
+                        canSave = item.id !in savedCatalogIds,
+                        saveMessage = "",
+                        saveCatalogId = item.id,
+                    )
+                }
+                startQueue(player, folderItems, 0)
+            }.onFailure { err ->
+                AppLog.e("catalog resolve failed ${item.title}", err)
+                _state.update {
+                    it.copy(
+                        resolveBusy = false,
+                        resolveId = "",
+                        playError = err.message ?: "Не удалось найти поток",
+                    )
+                }
+            }
+        }
+    }
+
+    fun saveCurrentTrack() {
+        val track = savable ?: return
+        if (_state.value.saveBusy) return
+        if (track.catalogId in savedCatalogIds) {
+            _state.update { it.copy(canSave = false, saveMessage = "Уже в библиотеке", saveCatalogId = track.catalogId) }
+            return
+        }
+        _state.update { it.copy(saveBusy = true, saveMessage = "Сохраняю…", playError = "") }
+        viewModelScope.launch {
+            val settings = _state.value.settings
+            val result = withContext(Dispatchers.IO) { runCatching { trackSaver.save(settings, track) } }
+            result.onSuccess {
+                savedCatalogIds += track.catalogId
+                refreshLibrary()
+                _state.update { it.copy(saveBusy = false, canSave = false, saveMessage = "Сохранено в библиотеку") }
+            }.onFailure { err ->
+                AppLog.e("save track failed ${track.title}", err)
+                _state.update {
+                    it.copy(saveBusy = false, saveMessage = "", playError = err.message ?: "Не удалось сохранить")
+                }
+            }
+        }
     }
 
     fun openWebDav() {
@@ -406,6 +555,9 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private fun playWebDav(entry: WebDavEntry) {
+        catalogMode = false
+        savable = null
+        _state.update { it.copy(canSave = false, saveMessage = "", saveCatalogId = "") }
         val folder = webdavFolder
         val settings = _state.value.settings
         val account = WebDavAccount(normalizeWebDav(settings.webdavUrl), settings.webdavUser, settings.webdavPassword)
@@ -614,6 +766,9 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private fun playSmb(entry: SmbEntry) {
+        catalogMode = false
+        savable = null
+        _state.update { it.copy(canSave = false, saveMessage = "", saveCatalogId = "") }
         val current = smbTarget ?: return
         val account = SmbAccount.from(_state.value.settings)
         viewModelScope.launch {
@@ -790,7 +945,7 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
                     playing = player.isPlaying,
                     positionMs = player.currentPosition.coerceAtLeast(0),
                     durationMs = player.duration.coerceAtLeast(0),
-                    sourceLabel = item?.localConfiguration?.uri?.scheme.orEmpty(),
+                    sourceLabel = if (mediaId.startsWith("torrent:")) "поток" else item?.localConfiguration?.uri?.scheme.orEmpty(),
                 ),
             )
         }

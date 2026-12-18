@@ -78,7 +78,7 @@ fun SettingsPage(state: PlayerUiState, vm: PlayerViewModel) {
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         Block("Библиотеки", "Локальные папки устройства и сетевые источники.")
-        Section("Локальные библиотеки", "Укажите папки на телефоне, где лежит музыка. Если папки не выбраны, плеер читает всю музыку устройства.")
+        Section("Локальные библиотеки", "Укажите папки на телефоне, где лежит музыка. Если папки не выбраны, плеер читает всю музыку устройства. Сохранённый поток пишется в первую выбранную папку; если раньше папка была только для чтения, укажите её заново.")
         if (folders.isEmpty()) {
             Text("Папки не выбраны: читается вся музыка устройства.", color = Mute, fontSize = 13.sp)
         }
@@ -142,7 +142,7 @@ fun SettingsPage(state: PlayerUiState, vm: PlayerViewModel) {
             "Поиск раздач",
             "Индексатор — отдельный сервер поиска, Jackett, Prowlarr или Jacred. Он находит раздачу по названию, а TorrServer уже качает файл. Ключ — API-ключ индексатора.",
         )
-        Field("Адрес индексатора", draft.indexerUrl, hint = "http://10.0.0.1:9117") { edit(draft.copy(indexerUrl = it)) }
+        Field("Адрес индексатора", draft.indexerUrl, hint = "http://10.0.0.1:9117/jackett") { edit(draft.copy(indexerUrl = it)) }
         Field("Ключ индексатора", draft.indexerKey, password = true) { edit(draft.copy(indexerKey = it)) }
         Toggle("Искать трек вне своей библиотеки", draft.allowRemoteResolve) {
             edit(draft.copy(allowRemoteResolve = it))

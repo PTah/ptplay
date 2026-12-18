@@ -116,6 +116,21 @@ fun MiniPlayer(state: PlayerUiState, vm: PlayerViewModel) {
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
+                if (state.canSave || state.saveBusy || (hasTrack && state.saveMessage.isNotBlank())) {
+                    Text(
+                        when {
+                            state.saveBusy -> "Сохраняю…"
+                            state.saveMessage.isNotBlank() -> state.saveMessage
+                            else -> "Сохранить"
+                        },
+                        color = Gold,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier
+                            .clickable(enabled = state.canSave && !state.saveBusy) { vm.saveCurrentTrack() }
+                            .padding(top = 2.dp),
+                    )
+                }
             }
             Row(horizontalArrangement = Arrangement.spacedBy(2.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text(

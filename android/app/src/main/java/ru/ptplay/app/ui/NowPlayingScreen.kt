@@ -93,6 +93,28 @@ fun NowPlayingScreen(state: PlayerUiState, vm: PlayerViewModel) {
         Info("Альбом", now.album)
         if (now.year.isNotBlank()) Info("Год", now.year)
         Info("Файл", now.location)
+        if (state.playError.isNotBlank()) {
+            Spacer(Modifier.height(12.dp))
+            Text(state.playError, color = Gold, fontSize = 14.sp)
+        }
+        if (state.canSave || state.saveBusy || state.saveMessage.isNotBlank()) {
+            Spacer(Modifier.height(18.dp))
+            Text(
+                when {
+                    state.saveBusy -> "Сохраняю…"
+                    state.saveMessage.isNotBlank() -> state.saveMessage
+                    else -> "Сохранить"
+                },
+                color = Ink,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier
+                    .align(Alignment.CenterHorizontally)
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(Gold)
+                    .clickable(enabled = state.canSave && !state.saveBusy) { vm.saveCurrentTrack() }
+                    .padding(horizontal = 22.dp, vertical = 12.dp),
+            )
+        }
     }
 }
 

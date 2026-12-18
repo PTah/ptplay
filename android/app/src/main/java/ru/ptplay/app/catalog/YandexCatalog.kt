@@ -77,8 +77,11 @@ fun matchLocal(title: String, artist: String, library: List<ru.ptplay.app.librar
     val wantArtist = normalize(artist)
     if (wantTitle.isBlank()) return null
     return library.firstOrNull { track ->
-        normalize(track.title) == wantTitle &&
-            (wantArtist.isBlank() || normalize(track.artist).contains(wantArtist) || wantArtist.contains(normalize(track.artist)))
+        val title = normalize(track.title)
+        val artist = normalize(track.artist)
+        val titleHit = title == wantTitle ||
+            (wantArtist.isNotBlank() && title.contains(wantTitle) && title.contains(wantArtist))
+        titleHit && (wantArtist.isBlank() || artist.contains(wantArtist) || wantArtist.contains(artist) || title.contains(wantArtist))
     }?.id
 }
 

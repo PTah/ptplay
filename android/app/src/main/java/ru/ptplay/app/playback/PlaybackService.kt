@@ -16,6 +16,7 @@ import ru.ptplay.app.eq.EqLayout
 import ru.ptplay.app.eq.EqualizerHub
 import ru.ptplay.app.eq.parseGains
 import ru.ptplay.app.settings.SettingsStore
+import ru.ptplay.app.smb.RemoteConfig
 import ru.ptplay.app.smb.SmbSessions
 import ru.ptplay.app.webdav.WebDavClient
 import kotlinx.coroutines.CoroutineScope
@@ -36,6 +37,7 @@ class PlaybackService : MediaSessionService() {
         super.onCreate()
         scope.launch {
             SettingsStore(this@PlaybackService).flow.collect { settings ->
+                RemoteConfig.settings = settings
                 val layout = EqLayout.fromBands(settings.eqBands)
                 EqualizerHub.apply(settings.eqEnabled, layout, parseGains(settings.eqGains, layout), settings.eqPreampDb)
                 player?.applyPlayMode(PlayOrder.from(settings.playOrder), PlayRepeat.from(settings.playRepeat))

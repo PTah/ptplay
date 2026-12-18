@@ -18,6 +18,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
@@ -59,7 +60,7 @@ fun DiscoverPage(state: PlayerUiState, vm: PlayerViewModel) {
             if (s.indexerUrl.isBlank() || s.streamUrl.isBlank()) {
                 "Индексатор и TorrServer не заданы. Нет файла дома — плеер не ищет его в интернете."
             } else {
-                "Поиск вне библиотеки: ${if (s.allowRemoteResolve) "вкл" else "выкл"}. Поток с TorrServer подключим следующим шагом."
+                "Поиск вне библиотеки: ${if (s.allowRemoteResolve) "вкл" else "выкл"}. Нет локального файла — ищем раздачу и играем поток."
             },
             color = Mute,
             fontSize = 13.sp,
@@ -70,9 +71,27 @@ fun DiscoverPage(state: PlayerUiState, vm: PlayerViewModel) {
             state.catalogLoading -> Text("Читаю чарт…", color = Mute)
             state.catalogError.isNotBlank() -> Text(state.catalogError, color = Gold)
             state.catalog.isEmpty() -> Text("Чарт пустой", color = Mute)
-            else -> LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                items(state.catalog, key = { it.id + it.title }) { item ->
-                    CatalogRow(item) { vm.playCatalog(item) }
+            else -> {
+                if (state.playError.isNotBlank()) {
+                    Text(state.playError, color = Gold, fontSize = 13.sp)
+                    Spacer(Modifier.height(8.dp))
+                }
+                if (state.resolveBusy) {
+                    Text("Ищу раздачу и открываю поток…", color = Mute, fontSize = 13.sp)
+                    Spacer(Modifier.height(8.dp))
+                }
+                LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items(state.catalog, key = { it.id + it.title }) { item ->
+                        CatalogRow(
+                            item = item,
+                            remote = s.allowRemoteResolve && s.indexerUrl.isNotBlank() && s.streamUrl.isNotBlank(),
+                            resolving = state.resolveId == item.id,
+                            canSave = state.saveCatalogId == item.id && state.canSave,
+                            saveBusy = state.saveCatalogId == item.id && state.saveBusy,
+                            saveMessage = if (state.saveCatalogId == item.id) state.saveMessage else "",
+                            onSave = { vm.saveCurrentTrack() },
+                        ) { vm.playCatalog(item) }
+                    }
                 }
             }
         }
@@ -80,21 +99,53 @@ fun DiscoverPage(state: PlayerUiState, vm: PlayerViewModel) {
 }
 
 @Composable
-private fun CatalogRow(item: CatalogTrack, onPlay: () -> Unit) {
+private fun CatalogRow(
+    item: CatalogTrack,
+    remote: Boolean,
+    resolving: Boolean,
+    canSave: Boolean,
+    saveBusy: Boolean,
+    saveMessage: String,
+    onSave: () -> Unit,
+    onPlay: () -> Unit,
+) {
     val local = item.localTrackId != null
+    val canPlay = local || remote
+    val status = when {
+        resolving -> "ищу"
+        local -> "есть"
+        remote -> "поток"
+        else -> "нет файла"
+    }
     Row(
         Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(18.dp))
             .background(Panel)
-            .clickable(enabled = local, onClick = onPlay)
+            .clickable(enabled = canPlay && !resolving, onClick = onPlay)
             .padding(14.dp),
+        verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(Modifier.weight(1f)) {
             Text(item.title, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.SemiBold)
             Text(item.artist.ifBlank { "исполнитель не указан" }, color = Mute, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
-        Text(if (local) "есть" else "нет файла", color = if (local) Gold else Mute, fontSize = 12.sp)
+        if (canSave || saveBusy || saveMessage.isNotBlank()) {
+            Text(
+                when {
+                    saveBusy -> "Сохраняю…"
+                    saveMessage.isNotBlank() -> saveMessage
+                    else -> "Сохранить"
+                },
+                color = Gold,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.SemiBold,
+                modifier = Modifier
+                    .padding(end = 10.dp)
+                    .clickable(enabled = canSave && !saveBusy, onClick = onSave),
+            )
+        }
+        Text(status, color = if (canPlay) Gold else Mute, fontSize = 12.sp)
     }
 }
 
